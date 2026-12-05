@@ -9,6 +9,8 @@
     [switch]$SkipModels,
     [switch]$SkipPlugins,
     [switch]$ForceDeploy,
+    [switch]$NoWarmCache,
+    [switch]$CacheRef2VA,
     [switch]$NoTunnel,
     [switch]$NoLan,
     [switch]$NoBrowser
@@ -72,6 +74,13 @@ Write-Host "`n=== 启动 ComfyUI ($script:SessionName) ===" -ForegroundColor Cya
 Upload-WorkspaceConfigsAndScripts -Session $script:SessionName
 Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'bash /content/ai-video-scripts/restore-config.sh'" | Out-Null
 
+if (-not $NoWarmCache) {
+    $ref2vaFlag = if ($CacheRef2VA) { "true" } else { "false" }
+    Write-Host "检查并按需预热 4 个核心 H3 权重到 Colab 本地高速盘 (/content/model-cache/)..." -ForegroundColor Yellow
+    $warmRes = Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'CACHE_REF2VA=$ref2vaFlag bash /content/ai-video-scripts/warm-model-cache.sh'"
+    if ($warmRes.Output) { Write-Host $warmRes.Output }
+}
+
 $projArg = if ($activeProj) { $activeProj } else { "" }
 $startRes = Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'PORT=$Port bash /content/ai-video-scripts/start-comfyui.sh $projArg'"
 Write-Host $startRes.Output
@@ -89,13 +98,20 @@ if (-not $NoTunnel) {
 
     $browserJob = $null
     if (-not $NoBrowser) {
+        $regPaths = @(
+            "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",
+            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe"
+        )
+        $regHits = foreach ($rp in $regPaths) {
+            $item = Get-ItemProperty $rp -ErrorAction SilentlyContinue
+            if ($item -and $item.PSObject.Properties['(Default)']) { $item.'(Default)' }
+        }
         $chromePath = @(
-            (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe" -ErrorAction SilentlyContinue).'(Default)',
-            (Get-ItemProperty "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe" -ErrorAction SilentlyContinue).'(Default)',
+            $regHits,
+            "$env:LocalAppData\Google\Chrome\Application\chrome.exe",
             "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
-            "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
-            "$env:LocalAppData\Google\Chrome\Application\chrome.exe"
-        ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+            "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe"
+        ) | ForEach-Object { $_ } | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 
         $targetUrl = "http://127.0.0.1:$Port"
         $browserJob = Start-Job -ScriptBlock {
