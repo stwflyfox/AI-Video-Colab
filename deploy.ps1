@@ -97,7 +97,7 @@ $driveCheck = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'test -d
 if ($driveCheck.Output -notmatch 'DRIVE_IS_MOUNTED') {
     Write-Host "Drive 尚未挂载，请按终端提示完成 Google Drive 交互授权：" -ForegroundColor Yellow
     $dmCmd = @"
-export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring
+export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=`$HOME/.local/bin/open-chrome-wsl
 $script:ColabBin drivemount -s $targetSession /content/drive
 "@ -replace "`r`n", "`n"
     $b64Dm = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($dmCmd))

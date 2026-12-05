@@ -2,7 +2,42 @@
 $ErrorActionPreference = "Stop"
 
 $script:ProjectRoot = Split-Path -Parent $PSScriptRoot
+$script:WslDistro = "Ubuntu-24.04"
+$script:WslDistroChecked = $false
 $script:ColabBin = '$HOME/.local/bin/colab'
+
+function Ensure-WslDistroRunning {
+    param([switch]$ForceCheck)
+    if ($script:WslDistroChecked -and -not $ForceCheck) { return }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $raw = (& wsl.exe -l -v 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+        $clean = $raw -replace "`0", ""
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    $line = ($clean -split "`r?`n") | Where-Object { $_ -match [regex]::Escape($script:WslDistro) } | Select-Object -First 1
+    if (-not $line) {
+        throw "未检测到 WSL 发行版 '$script:WslDistro'，请确认已安装 Ubuntu-24.04。"
+    }
+    if ($line -notmatch '\bRunning\b') {
+        Write-Host "检测到 WSL $script:WslDistro 未启动，正在启动..." -ForegroundColor Yellow
+        $prevEap2 = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & wsl.exe -d $script:WslDistro -- echo "WSL_READY" 2>&1 | Out-Null
+            $bootRc = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap2
+        }
+        if ($bootRc -ne 0) {
+            throw "启动 WSL $script:WslDistro 失败 (exit $bootRc)。"
+        }
+        Write-Host "WSL $script:WslDistro 已启动就绪。" -ForegroundColor Green
+    }
+    $script:WslDistroChecked = $true
+}
 
 function Get-ActiveSession {
     $cfgPath = Join-Path $script:ProjectRoot "configs\project.json"
@@ -44,7 +79,8 @@ function Invoke-WslBash {
         [Parameter(Mandatory)][string]$Command,
         [switch]$AllowFailure
     )
-    $fullCmd = "export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring`n$Command`n"
+    Ensure-WslDistroRunning
+    $fullCmd = "export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=`$HOME/.local/bin/open-chrome-wsl`n$Command`n"
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($fullCmd.Replace("`r`n", "`n")))
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"

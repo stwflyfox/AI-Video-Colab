@@ -26,6 +26,7 @@ $activeProj = if ($Project) {
 }
 
 Write-Host "=== AI-Video-Colab 一键启动与重建 ===" -ForegroundColor Cyan
+Ensure-WslDistroRunning
 Ensure-WslSshKey
 
 # 1. Check whether a managed session exists and already has Drive + ComfyUI ready
