@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "task_id": "ai-video-colab",
+  "status": "IN_PROGRESS",
+  "execution_status": "BLOCKED",
+  "current_phase": "P03",
+  "next_phase": "P03",
+  "session_name": "h3-g4",
+  "gpu_target": "G4",
+  "actual_gpu": null,
+  "drive_root": "MyDrive/AI-Studio",
+  "drive_capacity_user_reported_tb": 20,
+  "drive_verified": false,
+  "run_id": null,
+  "updated_on": "2026-12-03",
+  "phases": {
+    "P00": {
+      "status": "VERIFIED",
+      "attempts": 2,
+      "evidence": [
+        "WSL2 Ubuntu 24.04 LTS, Python 3.12.3, uv/ssh/rsync verified",
+        "colab CLI 0.8.0 non-interactive usage verified: 950.77 CU, Active assignments: 0",
+        "WSL ~/.ssh/id_ed25519 generated"
+      ],
+      "blocker": null
+    },
+    "P01": {
+      "status": "VERIFIED",
+      "attempts": 1,
+      "evidence": [
+        "reports/P01_OFFICIAL_VERIFICATION.md",
+        "ComfyUI v0.47.0 native MiniMax H3 nodes & --enable-manager verified",
+        "Comfy-Org/MiniMax-H3 file inventory & sizes verified",
+        "MiniMaxAI/MiniMax-H3 LICENSE (2026-08-02) territorial & commercial terms verified"
+      ],
+      "blocker": null
+    },
+    "P02": {
+      "status": "VERIFIED",
+      "attempts": 1,
+      "evidence": [
+        "configs/versions.json, configs/extra_model_paths.yaml, configs/comfy.settings.json, configs/project.json",
+        "scripts/*.sh, scripts/*.py, *.ps1 created and statically validated (bash -n, py_compile, json.load, PowerShell Parser)"
+      ],
+      "blocker": null
+    },
+    "P03": {
+      "status": "BLOCKED",
+      "attempts": 18,
+      "evidence": [
+        "reports/P03_G4_ALLOCATION_BLOCKER.md",
+        "2026-12-02 & 2026-12-03 G4 and A100 (--high-mem / standard) allocation attempts all returned HTTP 503 Service Unavailable",
+        "Stopped cleanly per user request on 2026-12-03; balance 944.76 CU, Usage rate 0.00/hr, Active assignments 0"
+      ],
+      "blocker": "Sustained Colab G4 and A100 pool 503 Service Unavailable across multi-hour 5-minute interval retries; polling stopped per user instruction."
+    },
+    "P04": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": null
+    },
+    "P05": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": null
+    },
+    "P06": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": null
+    },
+    "P07": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": "MiniMax H3 Community License excludes US/EU/UK/KR; must verify actual G4 VM region and user compliance confirmation before downloading/running H3 weights."
+    },
+    "P08": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": null
+    },
+    "P09": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": null
+    },
+    "P10": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": null
+    },
+    "P11": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": null
+    },
+    "P12": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": null
+    },
+    "P13": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": null
+    },
+    "P14": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": null
+    },
+    "P15": {
+      "status": "NOT_STARTED",
+      "attempts": 0,
+      "evidence": [],
+      "blocker": null
+    }
+  },
+  "blockers": [
+    "P03: Colab G4 & A100 pools continuously returned HTTP 503 Service Unavailable; retry loop stopped cleanly per user request (2026-12-03).",
+    "P07: MiniMax H3 License Excluded Territories (US/EU/UK/KR) must still be checked against actual VM region once allocated."
+  ],
+  "notes": "P00, P01, P02 VERIFIED. P03 stopped per user request after sustained 503 Service Unavailable on both G4 and A100. No active sessions; 0.00/hr usage rate."
+}
