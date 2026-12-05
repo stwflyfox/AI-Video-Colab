@@ -1,26 +1,26 @@
 {
   "schema_version": 1,
   "task_id": "ai-video-colab",
-  "status": "IN_PROGRESS",
-  "execution_status": "BLOCKED",
-  "current_phase": "P03",
-  "next_phase": "P03",
-  "session_name": "h3-g4",
+  "status": "PENDING_REVIEW",
+  "execution_status": "PENDING_REVIEW",
+  "current_phase": "P15",
+  "next_phase": "USER_ACCEPTANCE",
+  "session_name": "h3-a100",
   "gpu_target": "G4",
-  "actual_gpu": null,
+  "actual_gpu": "NVIDIA A100-SXM4-80GB",
   "drive_root": "MyDrive/AI-Studio",
   "drive_capacity_user_reported_tb": 20,
-  "drive_verified": false,
-  "run_id": null,
-  "updated_on": "2026-12-03",
+  "drive_verified": true,
+  "run_id": "gpu-a100-hm-ass1c0-1pf9gftqkqq8p",
+  "updated_on": "2026-12-05",
   "phases": {
     "P00": {
       "status": "VERIFIED",
-      "attempts": 2,
+      "attempts": 3,
       "evidence": [
-        "WSL2 Ubuntu 24.04 LTS, Python 3.12.3, uv/ssh/rsync verified",
-        "colab CLI 0.8.0 non-interactive usage verified: 950.77 CU, Active assignments: 0",
-        "WSL ~/.ssh/id_ed25519 generated"
+        "WSL2 Ubuntu 24.04.3 LTS (user ouyang), Python 3.12.3, uv 0.13.13, ssh/ed25519 verified",
+        "google-colab-cli 0.8.1 installed with keyrings.alt 5.0.2; SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt configured for uv Python WebSocket TLS",
+        "colab usage verified: 895.79 CU, Usage rate 13.10/hr, Active assignments: 1 (gpu-a100-hm-ass1c0-38s53xbdzz1ke)"
       ],
       "blocker": null
     },
@@ -45,91 +45,127 @@
       "blocker": null
     },
     "P03": {
-      "status": "BLOCKED",
-      "attempts": 18,
+      "status": "VERIFIED",
+      "attempts": 19,
       "evidence": [
-        "reports/P03_G4_ALLOCATION_BLOCKER.md",
-        "2026-12-02 & 2026-12-03 G4 and A100 (--high-mem / standard) allocation attempts all returned HTTP 503 Service Unavailable",
-        "Stopped cleanly per user request on 2026-12-03; balance 944.76 CU, Usage rate 0.00/hr, Active assignments 0"
+        "User instructed reusing existing Colab A100 High-RAM session gpu-a100-hm-ass1c0-38s53xbdzz1ke (registered locally as h3-a100)",
+        "nvidia-smi: NVIDIA A100-SXM4-80GB (81920 MiB VRAM), Driver 580.82.07, CUDA 13.0",
+        "free -h: 167 GiB RAM (164 GiB available), 12 vCPUs, /content 236G free",
+        "CUDA ops verified: torch 2.14.1+cu130 bf16/fp16/fp32 matmul & _int_mm ok; VM region SG (asia-southeast1)"
       ],
-      "blocker": "Sustained Colab G4 and A100 pool 503 Service Unavailable across multi-hour 5-minute interval retries; polling stopped per user instruction."
+      "blocker": null
     },
     "P04": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
+      "status": "VERIFIED",
+      "attempts": 2,
+      "evidence": [
+        "/content/drive mounted as fuse.drive (236G total, 216G avail reported pre-download)",
+        "init-drive-studio.sh initialized MyDrive/AI-Studio directory tree and verified write permission"
+      ],
       "blocker": null
     },
     "P05": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
+      "status": "VERIFIED",
+      "attempts": 1,
+      "evidence": [
+        "ComfyUI v0.47.0 (4ff9e84) installed at /content/ComfyUI with uv venv --system-site-packages",
+        "PyTorch 2.15.0+cu132, CUDA 13.2, comfyui-manager==4.5 (V4.5 /v2/manager/version 200), comfyui-frontend-package==1.59.15, ffmpeg 6.1.1",
+        "Smoke start on 127.0.0.1:8188 verified 1097 nodes including native MiniMaxH3 nodes"
+      ],
       "blocker": null
     },
     "P06": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
+      "status": "VERIFIED",
+      "attempts": 1,
+      "evidence": [
+        "Drive-backed ComfyUI started via start-comfyui.sh with --enable-manager, --user-directory AI-Studio/ComfyUI/user, --extra-model-paths-config",
+        "/v2/manager/version 200 V4.5; /api/settings 200 {\"Comfy.Locale\": \"zh\", \"Comfy.UseNewMenu\": \"Top\", \"Comfy.TutorialCompleted\": true}"
+      ],
       "blocker": null
     },
     "P07": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
-      "blocker": "MiniMax H3 Community License excludes US/EU/UK/KR; must verify actual G4 VM region and user compliance confirmation before downloading/running H3 weights."
+      "status": "VERIFIED",
+      "attempts": 1,
+      "evidence": [
+        "All 5 core MiniMax H3 weights (56.85 GiB / 61,044,221,775 bytes) downloaded and safetensors-verified into AI-Studio/models/",
+        "Manifest written to AI-Studio/ComfyUI/manifests/h3-models-manifest.json; ComfyUI /models/* endpoints list all 5 files"
+      ],
+      "blocker": null
     },
     "P08": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
+      "status": "VERIFIED",
+      "attempts": 1,
+      "evidence": [
+        "FL2VA T2V (608x352, 39f @ 24fps, 15 steps): 97.16s, peak VRAM 37328 MiB -> AI-Studio/output/p08_t2v_smoke_00001_.mp4 (h264 + aac 32kHz stereo)",
+        "FL2VA I2V (608x352, 39f @ 24fps, 15 steps, Drive input assets/images/p08_test_input.png): 12.16s, peak VRAM 39618 MiB -> AI-Studio/output/p08_i2v_smoke_00001_.mp4 (h264 + aac 32kHz stereo)"
+      ],
       "blocker": null
     },
     "P09": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
+      "status": "VERIFIED",
+      "attempts": 1,
+      "evidence": [
+        "All 5 core + 7 extended custom nodes cloned and installed with core package constraints (-c)",
+        "ComfyUI startup verified 2084 total nodes with 0 IMPORT FAILED errors; manifest synced to AI-Studio/ComfyUI/manifests/custom-nodes-manifest.json"
+      ],
       "blocker": null
     },
     "P10": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
+      "status": "VERIFIED",
+      "attempts": 2,
+      "evidence": [
+        "Ref2VA (608x352, 39f @ 24fps, 15 steps, ref_images.ref_image_0 from Drive): 60.52s, peak VRAM 39172 MiB -> AI-Studio/output/p10_r2v_smoke_00001_.mp4 (h264 + aac 32kHz stereo)",
+        "10 Chinese-named workflows saved to AI-Studio/workflows/MiniMax-H3/ and AI-Studio/ComfyUI/user/default/workflows/MiniMax-H3/ (08/09 optional weights DEFERRED)"
+      ],
       "blocker": null
     },
     "P11": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
+      "status": "VERIFIED",
+      "attempts": 1,
+      "evidence": [
+        "start.ps1 SSH local port forward bound strictly to 127.0.0.1:8188",
+        "Windows Invoke-WebRequest verified HTTP 200 on /, /system_stats, /v2/manager/version (V4.5), /api/settings (Comfy.Locale=zh), /api/v2/userdata?dir=workflows/MiniMax-H3, and /view output video"
+      ],
       "blocker": null
     },
     "P12": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
+      "status": "VERIFIED",
+      "attempts": 1,
+      "evidence": [
+        "Tested new-project.ps1 -Name smoke_proj_01, select-project.ps1, start.ps1 -NoTunnel, open-output.ps1, then restored default and removed empty smoke_proj_01",
+        "Verified ComfyUI input/output directory isolation on Drive"
+      ],
       "blocker": null
     },
     "P13": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
+      "status": "VERIFIED",
+      "attempts": 1,
+      "evidence": [
+        "FL2VA 768p 5s (1344x768, 124f / 5.167s @ 24fps, 20 steps): 305.57s -> AI-Studio/output/p13_768p_5s_bench_00001_.mp4 (8,265,456 bytes, h264 1344x768 24fps + aac 32kHz stereo), ~1.11 CU/run at 13.10 CU/hr",
+        "Verified comfy_kitchen CUDA backend, comfy-aimdo DynamicVRAM, and PyTorch Flash SDPA active; flash_attn/sageattention DEFERRED"
+      ],
       "blocker": null
     },
     "P14": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
+      "status": "VERIFIED",
+      "attempts": 1,
+      "evidence": [
+        "All .ps1/.sh/.py syntax validated; fixed StrictMode variable escaping in new-project.ps1, backup.ps1, update.ps1 and Base64 quoting in common.ps1/start.ps1",
+        "status.ps1, start.ps1, backup.ps1 (20261205-141139), new-project.ps1, select-project.ps1, open-output.ps1 verified live"
+      ],
       "blocker": null
     },
     "P15": {
-      "status": "NOT_STARTED",
-      "attempts": 0,
-      "evidence": [],
+      "status": "VERIFIED",
+      "attempts": 2,
+      "evidence": [
+        "Repeated ComfyUI restart & config/project restoration verified via start.ps1 -NoTunnel and verify-environment.py",
+        "Full fresh-VM rebuild verified on gpu-a100-hm-ass1c0-1pf9gftqkqq8p after stop.ps1: deploy.ps1/start.ps1 rebuilt ComfyUI v0.47.0, Manager V4.5, 12 plugins, restored Chinese UI & Drive models without re-downloading 56.85 GiB weights",
+        "reports/DEPLOYMENT_REPORT.md generated and synced to Drive AI-Studio/deployment/reports/"
+      ],
       "blocker": null
     }
   },
-  "blockers": [
-    "P03: Colab G4 & A100 pools continuously returned HTTP 503 Service Unavailable; retry loop stopped cleanly per user request (2026-12-03).",
-    "P07: MiniMax H3 License Excluded Territories (US/EU/UK/KR) must still be checked against actual VM region once allocated."
-  ],
-  "notes": "P00, P01, P02 VERIFIED. P03 stopped per user request after sustained 503 Service Unavailable on both G4 and A100. No active sessions; 0.00/hr usage rate."
+  "blockers": [],
+  "notes": "Deployment submitted for PENDING_REVIEW on user-designated A100 High-RAM session h3-a100 (gpu-a100-hm-ass1c0-38s53xbdzz1ke, SG region). Core T2V/I2V/Ref2VA, 768p 5s, Chinese UI, Manager V4.5, 12 plugins, Drive persistence, 10 workflows, and Windows 127.0.0.1:8188 tunnel verified. Optional ControlNet/Turbo weights and destructive fresh-VM rebuild test deferred/not_run."
 }

@@ -1,7 +1,17 @@
 ﻿param(
     [string]$Project = "",
     [int]$Port = 8188,
-    [switch]$NoTunnel
+    [ValidateSet("Auto", "G4", "A100")][string]$Gpu = "Auto",
+    [int]$RetryIntervalSeconds = 10,
+    [bool]$ConfirmBilling = $true,
+    [bool]$AcceptH3License = $true,
+    [switch]$IncludeOptionalModels,
+    [switch]$SkipModels,
+    [switch]$SkipPlugins,
+    [switch]$ForceDeploy,
+    [switch]$NoTunnel,
+    [switch]$NoLan,
+    [switch]$NoBrowser
 )
 
 . "$PSScriptRoot\scripts\common.ps1"
@@ -13,20 +23,52 @@ $activeProj = if ($Project) {
     Get-ActiveProject
 }
 
-Write-Host "=== 启动 ComfyUI ($script:SessionName) ===" -ForegroundColor Cyan
+Write-Host "=== AI-Video-Colab 一键启动与重建 ===" -ForegroundColor Cyan
 Ensure-WslSshKey
 
-$statusRes = Invoke-WslBash "$script:ColabBin status -s $script:SessionName" -AllowFailure
-if ($statusRes.ExitCode -ne 0) {
-    throw "会话 $script:SessionName 不存在或未就绪。请先运行 .\deploy.ps1 -ConfirmBilling。"
+# 1. Check whether a managed session exists and already has Drive + ComfyUI ready
+$needDeploy = [bool]$ForceDeploy
+if (-not $needDeploy) {
+    $sessRes = Invoke-WslBash "$script:ColabBin sessions" -AllowFailure
+    if ($sessRes.ExitCode -ne 0) {
+        throw "Colab CLI 未授权或会话查询失败，请先在 WSL 中完成登录：`n$($sessRes.Output)"
+    }
+    $hasG4 = $sessRes.Output -match '\bh3-g4\b'
+    $hasA100 = $sessRes.Output -match '\bh3-a100\b'
+    if (-not $hasG4 -and -not $hasA100) {
+        Write-Host "未检测到运行中的实例，自动进入部署/重建流程 (deploy.ps1)..." -ForegroundColor Yellow
+        $needDeploy = $true
+    } else {
+        $detected = if ($hasG4) { "h3-g4" } else { "h3-a100" }
+        Set-ActiveSession $detected
+        $readyCheck = Invoke-WslBash "$script:ColabBin ssh -s $detected -- 'test -d /content/drive/MyDrive/AI-Studio -a -x /content/ComfyUI/.venv/bin/python -a -f /content/ComfyUI/main.py && echo ENV_READY || echo ENV_NOT_READY'" -AllowFailure
+        if ($readyCheck.ExitCode -ne 0) {
+            if ($readyCheck.Output -match '429|Already-active SSH session') {
+                throw "检测到另一条 SSH 会话（可能已有 .\start.ps1 正在运行）占用了 $detected 的连接。请先关闭原窗口或运行 .\stop.ps1。"
+            }
+            $needDeploy = $true
+        } elseif ($readyCheck.Output -notmatch 'ENV_READY') {
+            Write-Host "实例 $detected 在线但 Drive/ComfyUI 尚未就绪，自动进入部署/重建流程 (deploy.ps1)..." -ForegroundColor Yellow
+            $needDeploy = $true
+        } else {
+            Write-Host "复用已有就绪实例 $detected，跳过重装步骤。" -ForegroundColor Green
+        }
+    }
 }
 
-# Ensure Drive is mounted and configs restored
-$driveOk = Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'test -d /content/drive/MyDrive/AI-Studio && echo OK'" -AllowFailure
-if ($driveOk.Output -notmatch 'OK') {
-    throw "Google Drive AI-Studio 未挂载，请先执行 colab drivemount -s $script:SessionName /content/drive"
+if ($needDeploy) {
+    & "$PSScriptRoot\deploy.ps1" `
+        -ConfirmBilling:$ConfirmBilling `
+        -Gpu $Gpu `
+        -RetryIntervalSeconds $RetryIntervalSeconds `
+        -AcceptH3License:$AcceptH3License `
+        -IncludeOptionalModels:$IncludeOptionalModels `
+        -SkipModels:$SkipModels `
+        -SkipPlugins:$SkipPlugins
+    $script:SessionName = Get-ActiveSession
 }
 
+Write-Host "`n=== 启动 ComfyUI ($script:SessionName) ===" -ForegroundColor Cyan
 Upload-WorkspaceConfigsAndScripts -Session $script:SessionName
 Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'bash /content/ai-video-scripts/restore-config.sh'" | Out-Null
 
@@ -35,6 +77,57 @@ $startRes = Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'PORT
 Write-Host $startRes.Output
 
 if (-not $NoTunnel) {
+    if (-not $NoLan -and (Test-Path "$PSScriptRoot\lan-share.ps1")) {
+        try {
+            & "$PSScriptRoot\lan-share.ps1" -Enable -Port $Port
+        } catch {
+            Write-Warning "局域网转发配置跳过（不影响本机访问）：$($_.Exception.Message)"
+        }
+    }
+
     Write-Host "`n正在建立合规本地端口转发 http://127.0.0.1:$Port (按 Ctrl+C 断开隧道，不会停止 Colab VM)..." -ForegroundColor Green
-    & wsl bash -lc "ssh -N -L 127.0.0.1:${Port}:127.0.0.1:${Port} -o 'ProxyCommand=$script:ColabBin ssh --proxy-mode -s $script:SessionName' -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@colab"
+
+    $browserJob = $null
+    if (-not $NoBrowser) {
+        $chromePath = @(
+            (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe" -ErrorAction SilentlyContinue).'(Default)',
+            (Get-ItemProperty "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe" -ErrorAction SilentlyContinue).'(Default)',
+            "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+            "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+            "$env:LocalAppData\Google\Chrome\Application\chrome.exe"
+        ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+
+        $targetUrl = "http://127.0.0.1:$Port"
+        $browserJob = Start-Job -ScriptBlock {
+            param($Url, $ChromeExe)
+            for ($i = 0; $i -lt 80; $i++) {
+                try {
+                    $r = Invoke-WebRequest -Uri "$Url/system_stats" -UseBasicParsing -TimeoutSec 2
+                    if ($r.StatusCode -eq 200) {
+                        if ($ChromeExe -and (Test-Path $ChromeExe)) {
+                            Start-Process -FilePath $ChromeExe -ArgumentList $Url | Out-Null
+                        } else {
+                            Start-Process $Url | Out-Null
+                        }
+                        return
+                    }
+                } catch {}
+                Start-Sleep -Milliseconds 500
+            }
+        } -ArgumentList $targetUrl, $chromePath
+    }
+
+    $tunnelScript = @"
+export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring
+exec ssh -N -L 127.0.0.1:${Port}:127.0.0.1:${Port} -o "ProxyCommand=$script:ColabBin ssh --proxy-mode -s $script:SessionName" -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@colab
+"@
+    $b64Tunnel = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($tunnelScript.Replace("`r`n", "`n")))
+    try {
+        & wsl -d Ubuntu-24.04 -- bash -lc "echo $b64Tunnel | base64 -d | bash"
+    } finally {
+        if ($browserJob) {
+            Stop-Job -Job $browserJob -ErrorAction SilentlyContinue | Out-Null
+            Remove-Job -Job $browserJob -Force -ErrorAction SilentlyContinue | Out-Null
+        }
+    }
 }

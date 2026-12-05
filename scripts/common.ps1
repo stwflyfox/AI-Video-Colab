@@ -2,8 +2,34 @@
 $ErrorActionPreference = "Stop"
 
 $script:ProjectRoot = Split-Path -Parent $PSScriptRoot
-$script:SessionName = "h3-g4"
-$script:ColabBin = "/root/.local/bin/colab"
+$script:ColabBin = '$HOME/.local/bin/colab'
+
+function Get-ActiveSession {
+    $cfgPath = Join-Path $script:ProjectRoot "configs\project.json"
+    if (Test-Path $cfgPath) {
+        $cfg = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($cfg.PSObject.Properties['active_session'] -and $cfg.active_session) {
+            return [string]$cfg.active_session
+        }
+    }
+    return "h3-a100"
+}
+
+function Set-ActiveSession {
+    param([Parameter(Mandatory)][string]$SessionName)
+    $cfgPath = Join-Path $script:ProjectRoot "configs\project.json"
+    $cfg = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($cfg.PSObject.Properties['active_session']) {
+        $cfg.active_session = $SessionName
+    } else {
+        $cfg | Add-Member -NotePropertyName "active_session" -NotePropertyValue $SessionName
+    }
+    $cfg.updated_on = (Get-Date -Format "yyyy-MM-dd")
+    $cfg | ConvertTo-Json -Depth 5 | Set-Content -Path $cfgPath -Encoding UTF8
+    $script:SessionName = $SessionName
+}
+
+$script:SessionName = Get-ActiveSession
 
 function ConvertTo-WslPath {
     param([Parameter(Mandatory)][string]$WindowsPath)
@@ -18,15 +44,24 @@ function Invoke-WslBash {
         [Parameter(Mandatory)][string]$Command,
         [switch]$AllowFailure
     )
-    $out = & wsl bash -lc $Command 2>&1
-    $rc = $LASTEXITCODE
+    $fullCmd = "export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring`n$Command`n"
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($fullCmd.Replace("`r`n", "`n")))
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $rawOut = & wsl -d Ubuntu-24.04 -- bash -lc "echo $b64 | base64 -d | bash" 2>&1
+        $rc = $LASTEXITCODE
+        $out = ($rawOut | ForEach-Object { $_.ToString() }) -join "`n"
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
     if (-not $AllowFailure -and $rc -ne 0) {
-        $text = ($out | Out-String).Trim()
+        $text = $out.Trim()
         throw "WSL command failed (exit $rc): $Command`n$text"
     }
     return [PSCustomObject]@{
         ExitCode = $rc
-        Output   = ($out | Out-String).Trim()
+        Output   = $out.Trim()
     }
 }
 
@@ -53,21 +88,9 @@ function Get-ActiveProject {
 function Upload-WorkspaceConfigsAndScripts {
     param([string]$Session = $script:SessionName)
     $wslRoot = ConvertTo-WslPath $script:ProjectRoot
-    Invoke-WslBash "$script:ColabBin ssh -s $Session -- 'mkdir -p /content/ai-video-scripts /content/ai-video-configs'"
-    $files = @(
-        @{ Local = "$wslRoot/configs/versions.json"; Remote = "/content/ai-video-configs/versions.json" },
-        @{ Local = "$wslRoot/configs/extra_model_paths.yaml"; Remote = "/content/ai-video-configs/extra_model_paths.yaml" },
-        @{ Local = "$wslRoot/configs/comfy.settings.json"; Remote = "/content/ai-video-configs/comfy.settings.json" },
-        @{ Local = "$wslRoot/scripts/init-drive-studio.sh"; Remote = "/content/ai-video-scripts/init-drive-studio.sh" },
-        @{ Local = "$wslRoot/scripts/install-comfyui.sh"; Remote = "/content/ai-video-scripts/install-comfyui.sh" },
-        @{ Local = "$wslRoot/scripts/install-custom-nodes.sh"; Remote = "/content/ai-video-scripts/install-custom-nodes.sh" },
-        @{ Local = "$wslRoot/scripts/download-h3-models.sh"; Remote = "/content/ai-video-scripts/download-h3-models.sh" },
-        @{ Local = "$wslRoot/scripts/restore-config.sh"; Remote = "/content/ai-video-scripts/restore-config.sh" },
-        @{ Local = "$wslRoot/scripts/start-comfyui.sh"; Remote = "/content/ai-video-scripts/start-comfyui.sh" },
-        @{ Local = "$wslRoot/scripts/verify-environment.py"; Remote = "/content/ai-video-scripts/verify-environment.py" }
-    )
-    foreach ($f in $files) {
-        Invoke-WslBash "$script:ColabBin upload -s $Session '$($f.Local)' '$($f.Remote)'" | Out-Null
-    }
-    Invoke-WslBash "$script:ColabBin ssh -s $Session -- 'chmod +x /content/ai-video-scripts/*.sh /content/ai-video-scripts/*.py'" | Out-Null
+    $cmd = @"
+B64_ARCHIVE=`$(tar -C '$wslRoot' -czf - scripts/colab-common.sh scripts/init-drive-studio.sh scripts/install-comfyui.sh scripts/install-custom-nodes.sh scripts/download-h3-models.sh scripts/restore-config.sh scripts/start-comfyui.sh scripts/verify-environment.py configs/versions.json configs/extra_model_paths.yaml configs/comfy.settings.json | base64 -w0)
+$script:ColabBin ssh -s $Session -- "mkdir -p /content/ai-video-scripts /content/ai-video-configs && echo '`$B64_ARCHIVE' | base64 -d | tar --warning=no-timestamp -C /tmp -xzf - && cp -f /tmp/scripts/* /content/ai-video-scripts/ && cp -f /tmp/configs/* /content/ai-video-configs/ && rm -rf /tmp/scripts /tmp/configs && chmod +x /content/ai-video-scripts/*.sh /content/ai-video-scripts/*.py"
+"@
+    Invoke-WslBash $cmd | Out-Null
 }

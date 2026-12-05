@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Shared helper functions for WSL-side Colab orchestration
-COLAB_BIN="${COLAB_BIN:-/root/.local/bin/colab}"
-SESSION_NAME="${SESSION_NAME:-h3-g4}"
+COLAB_BIN="${COLAB_BIN:-$HOME/.local/bin/colab}"
+SESSION_NAME="${SESSION_NAME:-h3-a100}"
 DRIVE_MOUNT_PATH="/content/drive"
 AI_STUDIO_ROOT="/content/drive/MyDrive/AI-Studio"
 COMFYUI_DIR="/content/ComfyUI"

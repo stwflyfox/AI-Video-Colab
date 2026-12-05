@@ -12,9 +12,15 @@ BATCH="${1:-all}" # core | extended | all
 VENV_PY="${COMFY_DIR}/.venv/bin/python"
 VENV_PIP="${COMFY_DIR}/.venv/bin/pip"
 CUSTOM_NODES_DIR="${COMFY_DIR}/custom_nodes"
-MANIFEST_OUT="${AI_STUDIO}/ComfyUI/manifests/custom-nodes-manifest.json"
+if mountpoint -q /content/drive 2>/dev/null || [[ -d "${AI_STUDIO}/ComfyUI" ]]; then
+  MANIFEST_OUT="${AI_STUDIO}/ComfyUI/manifests/custom-nodes-manifest.json"
+  mkdir -p "${AI_STUDIO}/ComfyUI/manifests"
+else
+  MANIFEST_OUT="/content/logs/custom-nodes-manifest.json"
+  mkdir -p /content/logs
+fi
 
-mkdir -p "$CUSTOM_NODES_DIR" "${AI_STUDIO}/ComfyUI/manifests"
+mkdir -p "$CUSTOM_NODES_DIR"
 
 if [[ ! -f "$VERSIONS_JSON" ]]; then
   echo "[ERROR] versions.json not found at $VERSIONS_JSON" >&2
@@ -42,6 +48,13 @@ def get_core_versions():
     return {k: pkgs.get(k) for k in ("torch", "torchvision", "torchaudio", "safetensors", "transformers", "comfy-kitchen", "comfy-aimdo")}
 
 before_core = get_core_versions()
+constraints_file = "/tmp/comfy_core_constraints.txt"
+with open(constraints_file, "w", encoding="utf-8") as cf:
+    for pkg, ver in before_core.items():
+        if ver:
+            # Strip local version tag like +cu132 for pip constraint compatibility
+            clean_ver = ver.split("+")[0]
+            cf.write(f"{pkg}=={clean_ver}\n")
 
 for group in groups:
     for item in cfg.get("custom_nodes", {}).get(group, []):
@@ -71,8 +84,8 @@ for group in groups:
 
             req = os.path.join(target, "requirements.txt")
             if os.path.isfile(req):
-                # Install requirements without upgrading/downgrading torch stack blindly
-                subprocess.run([pip_bin, "install", "--no-deps" if False else "--upgrade-strategy", "only-if-needed", "-r", req], check=True)
+                # Install requirements without downgrading core torch/transformers/comfy packages
+                subprocess.run([pip_bin, "install", "--upgrade-strategy", "only-if-needed", "-c", constraints_file, "-r", req], check=True)
 
             entry["status"] = "INSTALLED"
         except Exception as e:

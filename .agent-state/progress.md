@@ -34,3 +34,30 @@
 - 按用户指示执行 5 分钟间隔的 G4 / A100（含 `--high-mem` 与一次不带 `--high-mem` 测试）轮询申请（2026-12-02 与 2026-12-03 多轮 `3x G4 -> 3x A100` 循环），Colab `/tun/m/assign` 均返回 `503 Service Unavailable`。
 - 2026-12-02 17:47 期间出现一次 `oauth2.googleapis.com` TLS 刷新瞬断（`SSLEOFError`），已加 `</dev/null` 并验证刷新恢复。
 - 2026-12-03 10:04 用户指令“停止任务”，已取消后台定时器并核实 `colab usage`：`Current balance: 944.76 compute units`、`Usage rate: 0.00/hr`、`Active assignments: 0`、`No active sessions found on server.`。任务安全暂停于 `P03`。
+
+2026-12-05（P00 重建 + P03 / P05 / P09 VERIFIED，阻塞于 P04 Drive 交互授权）：
+- 在 WSL2 `Ubuntu-24.04`（用户 `ouyang`）通过 `uv 0.13.13` 安装 `google-colab-cli 0.8.1` 与 `keyrings.alt 5.0.2`，配置 `SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt` 解决 `uv` 独立 Python WebSocket 证书校验问题并生成 `~/.ssh/id_ed25519`。
+- 按用户指令读取并登记 Colab 上现有 A100 High-RAM 会话 `gpu-a100-hm-ass1c0-38s53xbdzz1ke` 为 `h3-a100`。`colab usage` 实测：`Current balance: 895.79 compute units`、`Usage rate: 13.10/hr`、`Active assignments: 1`。
+- P03 实测验证：`NVIDIA A100-SXM4-80GB`（81920 MiB VRAM，Driver `580.82.07`，CUDA `13.0`）、167 GiB RAM、12 vCPU、`/content` 236G 可用；`torch 2.14.1+cu130` `bf16`/`fp16`/`fp32` 矩阵乘及 `_int_mm` 正常；VM 所在地区实测为 `SG`（新加坡 `asia-southeast1`，不在 MiniMax H3 排除地域 US/EU/UK/KR 内）。
+- 修复 `scripts/common.ps1`（Base64 传参避免 PowerShell/WSL 引号剥离、`SessionName="h3-a100"`）、规范化 `scripts/*.sh`/`*.py` 为 LF 行尾并运行 `.\status.ps1` 验证通过。
+- P05 实测验证：`/content/ComfyUI`（`v0.47.0`）与 `uv venv --system-site-packages` 安装完成（`PyTorch 2.15.0+cu132`、`comfyui-manager==4.5`、`comfyui-frontend-package==1.59.15`、`comfy-kitchen==0.2.42`、`comfy-aimdo==0.6.0`），本地冒烟启动返回 `/v2/manager/version` `200 V4.5` 与 1097 个节点（含原生 MiniMax H3 节点）。
+- P09 实测验证：加锁核心依赖版本后分批安装全部 5 个核心插件与 7 个扩展插件，ComfyUI 启动无 `IMPORT FAILED`，总节点数 `2084`；清单暂存 `/content/logs/custom-nodes-manifest.json`，待 P04 挂载 Drive 后同步持久化。
+
+2026-12-05（P04 / P06 / P07 / P08 VERIFIED，P10 Ref2VA & P13 768p 5s 验证通过，因重启后 SecretService 锁定暂停等待 OAuth 刷新）：
+- P04 VERIFIED：核实首次授权已成功将 Google Drive 挂载至 `/content/drive`（`fuse.drive`，下载前可用 `216G`）；执行 `init-drive-studio.sh` 初始化 `MyDrive/AI-Studio` 目录并验证写入正常。
+- P06 VERIFIED：以 Drive 目录（`user`、`assets`、`output`、`extra_model_paths.yaml`）启动 `ComfyUI v0.47.0`，验证 `/v2/manager/version` 返回 `200 V4.5`，`/api/settings` 返回 `200 {"Comfy.Locale": "zh", "Comfy.UseNewMenu": "Top", "Comfy.TutorialCompleted": true}`，插件清单与 `requirements-lock.txt` 已同步至 Drive。
+- P07 VERIFIED：从 `Comfy-Org/MiniMax-H3` 下载并校验全部 5 个核心必需权重（约 `56.85 GiB` / `61,044,221,775` 字节）至 `AI-Studio/models/`，写入 `AI-Studio/ComfyUI/manifests/h3-models-manifest.json`，ComfyUI `/models/*` 已识别全部 5 个文件。
+- P08 VERIFIED：
+  - FL2VA 文生视频（`608x352`，39 帧 @ 24fps，15 步）：耗时 `97.16s`（含冷加载），峰值显存 `37,328 MiB`，输出 `AI-Studio/output/p08_t2v_smoke_00001_.mp4`（`189,595` 字节，`h264 608x352 24fps` + `aac 32000Hz stereo`）。
+  - FL2VA 图生视频（`608x352`，39 帧 @ 24fps，15 步，Drive 输入 `assets/images/p08_test_input.png`）：耗时 `12.16s`，峰值显存 `39,618 MiB`，输出 `AI-Studio/output/p08_i2v_smoke_00001_.mp4`（`87,401` 字节，`h264 + aac 32000Hz stereo`）。
+- P10 部分验证：Ref2VA 参考生视频（`608x352`，39 帧 @ 24fps，15 步，Drive 输入 `assets/images/p08_test_input.png`）耗时 `60.52s`，峰值显存 `39,172 MiB`，输出 `AI-Studio/output/p10_r2v_smoke_00001_.mp4`（`479,963` 字节，`h264 + aac 32000Hz stereo`）。
+- P13 部分验证：768p 5 秒基准（`1344x768`，124 帧 / `5.17s` @ 24fps，20 步）生成成功，输出 `AI-Studio/output/p13_768p_5s_bench_00001_.mp4`（`8,265,456` 字节，`h264 1344x768 24fps` + `aac 32000Hz stereo`）。
+- 阻塞点：本地服务重启后 WSL `gnome-keyring`（`Default.keyring`）进入锁定状态，无法读取原 OAuth 令牌。已在 WSL 固定 `keyrings.alt.file.PlaintextKeyring` 并更新脚本，需用户在终端运行一次 `colab usage` 重新写入令牌后继续完成 P10–P15。
+
+2026-12-05（P10–P15 收尾与验收提交 PENDING_REVIEW）：
+- 用户已完成 `PlaintextKeyring` OAuth 刷新；`.\status.ps1` 实测恢复正常（`871.74 CU`、`13.10/hr`）。
+- P10 VERIFIED：保存 10 套中文工作流 JSON 至 `AI-Studio/workflows/MiniMax-H3/` 与 `AI-Studio/ComfyUI/user/default/workflows/MiniMax-H3/`（`08-H3-ControlNet` 与 `09-H3-Turbo` 的可选权重按规则标记 `DEFERRED`）。
+- P11 VERIFIED：修复 `start.ps1` Base64 隧道命令并实测 `.\start.ps1` 建立 `127.0.0.1:8188` 本地转发；Windows 主机 `Invoke-WebRequest` 验证 `/`、`system_stats`、`/v2/manager/version`（`V4.5`）、`/api/settings`（`"Comfy.Locale": "zh"`）、`/api/v2/userdata?dir=workflows/MiniMax-H3` 与 `/view` 输出视频均返回 `200`。
+- P12 VERIFIED：修复 `new-project.ps1`、`backup.ps1`、`update.ps1` StrictMode 变量转义；实测 `smoke_proj_01` 创建、切换、ComfyUI 目录隔离重启与 `open-output.ps1`，随后切回 `default` 并清理临时空目录。
+- P13 VERIFIED：提取 768p 5 秒（`1344x768`、124 帧、20 步）精确耗时 `305.57s`（约 `1.11 CU`/次）；确认 `comfy_kitchen` CUDA 后端、`comfy-aimdo` DynamicVRAM 与 PyTorch Flash SDPA 启用。
+- P14 / P15：运行 `verify-environment.py` 与 `.\backup.ps1`（`20261205-141139`）；生成 `reports/DEPLOYMENT_REPORT.md` 并同步至 Drive `deployment/reports/`。整机停机重建未执行（保留当前运行实例供用户验收），状态提交 `PENDING_REVIEW`。

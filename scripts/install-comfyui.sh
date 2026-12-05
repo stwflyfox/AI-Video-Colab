@@ -26,41 +26,62 @@ else
   git -C "${COMFY_DIR}" checkout "${COMFY_TAG}"
 fi
 
-# Create dedicated venv on fast local SSD, inheriting nothing broken
+# Create dedicated venv on fast local SSD, reusing system CUDA torch if already present
 if [[ ! -d "${COMFY_DIR}/.venv" ]]; then
-  python3 -m venv "${COMFY_DIR}/.venv"
+  if python3 -c "import torch; assert torch.cuda.is_available()" >/dev/null 2>&1; then
+    echo "[INFO] Base Python has CUDA PyTorch; creating venv with --system-site-packages..."
+    if command -v uv >/dev/null 2>&1; then
+      uv venv --system-site-packages "${COMFY_DIR}/.venv" --python python3
+    else
+      python3 -m venv --system-site-packages "${COMFY_DIR}/.venv"
+    fi
+  else
+    python3 -m venv "${COMFY_DIR}/.venv"
+  fi
 fi
 
 VENV_PY="${COMFY_DIR}/.venv/bin/python"
 VENV_PIP="${COMFY_DIR}/.venv/bin/pip"
 
-"$VENV_PY" -m pip install --upgrade pip wheel setuptools
+if [[ ! -x "$VENV_PIP" ]]; then
+  "$VENV_PY" -m ensurepip --upgrade || true
+fi
 
-# Check system torch/CUDA first or install compatible PyTorch (prefer cu130 for Blackwell + int8_convrot)
-if ! "$VENV_PY" -c "import torch; assert torch.cuda.is_available()" >/dev/null 2>&1; then
-  echo "[INFO] Checking whether base Python has preinstalled CUDA torch..."
-  BASE_TORCH_VER="$(python3 -c 'import torch; print(torch.__version__)' 2>/dev/null || true)"
-  echo "[INFO] Base python torch: ${BASE_TORCH_VER:-none}"
-  echo "[INFO] Installing PyTorch with CUDA 13.0 wheel (fallback to cu128/default if unavailable)..."
-  if ! "$VENV_PIP" install --upgrade torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu130; then
-    echo "[WARN] cu130 wheel install failed, falling back to cu128..."
-    if ! "$VENV_PIP" install --upgrade torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128; then
-      echo "[WARN] cu128 wheel install failed, installing default PyTorch..."
-      "$VENV_PIP" install --upgrade torch torchvision torchaudio
+if command -v uv >/dev/null 2>&1; then
+  echo "[INFO] Installing ComfyUI requirements and manager_requirements via uv..."
+  uv pip install --python "$VENV_PY" pip wheel setuptools
+  uv pip install --python "$VENV_PY" -r "${COMFY_DIR}/requirements.txt"
+  if [[ -f "${COMFY_DIR}/manager_requirements.txt" ]]; then
+    uv pip install --python "$VENV_PY" -r "${COMFY_DIR}/manager_requirements.txt"
+  fi
+  uv pip install --python "$VENV_PY" --upgrade huggingface_hub hf_transfer safetensors
+else
+  "$VENV_PY" -m pip install --upgrade pip wheel setuptools
+  if ! "$VENV_PY" -c "import torch; assert torch.cuda.is_available()" >/dev/null 2>&1; then
+    echo "[INFO] Installing PyTorch with CUDA 13.0 wheel (fallback to cu128/default if unavailable)..."
+    if ! "$VENV_PIP" install --upgrade torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu130; then
+      echo "[WARN] cu130 wheel install failed, falling back to cu128..."
+      if ! "$VENV_PIP" install --upgrade torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128; then
+        echo "[WARN] cu128 wheel install failed, installing default PyTorch..."
+        "$VENV_PIP" install --upgrade torch torchvision torchaudio
+      fi
     fi
   fi
+  echo "[INFO] Installing ComfyUI requirements and manager_requirements..."
+  "$VENV_PIP" install -r "${COMFY_DIR}/requirements.txt"
+  if [[ -f "${COMFY_DIR}/manager_requirements.txt" ]]; then
+    "$VENV_PIP" install -r "${COMFY_DIR}/manager_requirements.txt"
+  fi
+  "$VENV_PIP" install --upgrade huggingface_hub hf_transfer safetensors
 fi
-
-echo "[INFO] Installing ComfyUI requirements and manager_requirements..."
-"$VENV_PIP" install -r "${COMFY_DIR}/requirements.txt"
-if [[ -f "${COMFY_DIR}/manager_requirements.txt" ]]; then
-  "$VENV_PIP" install -r "${COMFY_DIR}/manager_requirements.txt"
-fi
-"$VENV_PIP" install --upgrade huggingface_hub hf_transfer safetensors
 
 # Lock installed dependency snapshot to Drive if mounted
 if [[ -d "${AI_STUDIO}/deployment/requirements" ]]; then
-  "$VENV_PIP" freeze > "${AI_STUDIO}/deployment/requirements/requirements-lock.txt"
+  if command -v uv >/dev/null 2>&1; then
+    uv pip freeze --python "$VENV_PY" > "${AI_STUDIO}/deployment/requirements/requirements-lock.txt"
+  else
+    "$VENV_PIP" freeze > "${AI_STUDIO}/deployment/requirements/requirements-lock.txt"
+  fi
   echo "[INFO] Saved requirements-lock.txt to ${AI_STUDIO}/deployment/requirements/"
 fi
 

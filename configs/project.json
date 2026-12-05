@@ -1,7 +1,8 @@
-{
-  "active_project": null,
-  "default_input_dir": "/content/drive/MyDrive/AI-Studio/assets",
-  "default_output_dir": "/content/drive/MyDrive/AI-Studio/output",
-  "user_dir": "/content/drive/MyDrive/AI-Studio/ComfyUI/user",
-  "updated_on": "2026-12-02"
+﻿{
+    "active_project":  null,
+    "active_session":  "h3-a100",
+    "default_input_dir":  "/content/drive/MyDrive/AI-Studio/assets",
+    "default_output_dir":  "/content/drive/MyDrive/AI-Studio/output",
+    "user_dir":  "/content/drive/MyDrive/AI-Studio/ComfyUI/user",
+    "updated_on":  "2026-12-05"
 }
