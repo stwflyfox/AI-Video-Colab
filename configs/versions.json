@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "verified_date": "2026-12-02",
+  "colab": {
+    "cli_version": "0.8.0",
+    "session_name": "h3-g4",
+    "gpu": "G4",
+    "high_mem": false,
+    "note": "Colab backend returns 400 Bad Request when shape=hm (--high-mem) is passed for G4; omit --high-mem for G4.",
+    "expected_gpu_name": "NVIDIA RTX PRO 6000 Blackwell",
+    "estimated_cu_per_hour": 10.05
+  },
+  "comfyui": {
+    "repo": "https://github.com/Comfy-Org/ComfyUI.git",
+    "tag": "v0.47.0",
+    "published_at": "2026-12-02T04:46:26Z",
+    "install_dir": "/content/ComfyUI",
+    "manager_mode": "builtin_enable_manager",
+    "manager_package": "comfyui_manager==4.5",
+    "frontend_package": "comfyui-frontend-package==1.59.15",
+    "workflow_templates_package": "comfyui-workflow-templates==0.11.123",
+    "cuda_preference": "cu130"
+  },
+  "h3_models": {
+    "repo_id": "Comfy-Org/MiniMax-H3",
+    "license_repo_id": "MiniMaxAI/MiniMax-H3",
+    "license_name": "MiniMax H3 COMMUNITY LICENSE AGREEMENT (2026-08-02)",
+    "excluded_territories": ["US", "EU", "UK", "KR"],
+    "default_profile": "g4_recommended_int8_convrot",
+    "files": {
+      "fl2va_diffusion": {
+        "rfilename": "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+        "target_subdir": "diffusion_models",
+        "min_bytes": 20000000000,
+        "required": true
+      },
+      "ref2va_diffusion": {
+        "rfilename": "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "target_subdir": "diffusion_models",
+        "min_bytes": 20000000000,
+        "required": true
+      },
+      "text_encoder": {
+        "rfilename": "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "target_subdir": "text_encoders",
+        "min_bytes": 15000000000,
+        "required": true
+      },
+      "video_vae": {
+        "rfilename": "vae/minimax_h3_video_vae_int8_convrot.safetensors",
+        "target_subdir": "vae",
+        "min_bytes": 2700000000,
+        "required": true
+      },
+      "audio_vae": {
+        "rfilename": "vae/minimax_h3_audio_vae_fp32.safetensors",
+        "target_subdir": "vae",
+        "min_bytes": 550000000,
+        "required": true
+      },
+      "lora_fl2v_turbo_8step": {
+        "rfilename": "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+        "target_subdir": "loras",
+        "min_bytes": 1800000000,
+        "required": false
+      },
+      "lora_fl2v_turbo_4step": {
+        "rfilename": "loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+        "target_subdir": "loras",
+        "min_bytes": 1800000000,
+        "required": false
+      },
+      "lora_ref2v_turbo_4step": {
+        "rfilename": "loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+        "target_subdir": "loras",
+        "min_bytes": 1800000000,
+        "required": false
+      },
+      "controlnet_union": {
+        "rfilename": "model_patches/minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors",
+        "target_subdir": "model_patches",
+        "min_bytes": 2100000000,
+        "required": false
+      }
+    }
+  },
+  "custom_nodes": {
+    "core": [
+      {
+        "name": "ComfyUI-VideoHelperSuite",
+        "repo": "https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git",
+        "branch": "main"
+      },
+      {
+        "name": "ComfyUI-KJNodes",
+        "repo": "https://github.com/kijai/ComfyUI-KJNodes.git",
+        "branch": "main"
+      },
+      {
+        "name": "rgthree-comfy",
+        "repo": "https://github.com/rgthree/rgthree-comfy.git",
+        "branch": "main"
+      },
+      {
+        "name": "ComfyUI_essentials",
+        "repo": "https://github.com/cubiq/ComfyUI_essentials.git",
+        "branch": "main"
+      },
+      {
+        "name": "ComfyUI-Easy-Use",
+        "repo": "https://github.com/yolain/ComfyUI-Easy-Use.git",
+        "branch": "main"
+      }
+    ],
+    "extended": [
+      {
+        "name": "ComfyUI-Impact-Pack",
+        "repo": "https://github.com/ltdrdata/ComfyUI-Impact-Pack.git",
+        "branch": "Main"
+      },
+      {
+        "name": "ComfyUI-Impact-Subpack",
+        "repo": "https://github.com/ltdrdata/ComfyUI-Impact-Subpack.git",
+        "branch": "main"
+      },
+      {
+        "name": "ComfyUI-Advanced-ControlNet",
+        "repo": "https://github.com/Kosinkadink/ComfyUI-Advanced-ControlNet.git",
+        "branch": "main"
+      },
+      {
+        "name": "comfyui_controlnet_aux",
+        "repo": "https://github.com/Fannovel16/comfyui_controlnet_aux.git",
+        "branch": "main"
+      },
+      {
+        "name": "ComfyUI-Frame-Interpolation",
+        "repo": "https://github.com/Fannovel16/ComfyUI-Frame-Interpolation.git",
+        "branch": "main"
+      },
+      {
+        "name": "ComfyUI-GGUF",
+        "repo": "https://github.com/city96/ComfyUI-GGUF.git",
+        "branch": "main"
+      },
+      {
+        "name": "ComfyUI-Custom-Scripts",
+        "repo": "https://github.com/pythongosssss/ComfyUI-Custom-Scripts.git",
+        "branch": "main"
+      }
+    ]
+  }
+}

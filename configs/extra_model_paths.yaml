@@ -1,0 +1,34 @@
+# AI-Studio Google Drive 共享模型路径配置
+# 遵循 STORAGE_REQUIREMENTS.md：所有永久权重保存于 Google Drive /content/drive/MyDrive/AI-Studio/models/
+
+ai_studio_drive:
+    base_path: /content/drive/MyDrive/AI-Studio/
+    is_default: true
+    checkpoints: models/checkpoints/
+    configs: models/configs/
+    loras: models/loras/
+    vae: models/vae/
+    text_encoders: |
+        models/text_encoders/
+        models/clip/
+    diffusion_models: |
+        models/diffusion_models/
+        models/unet/
+    clip_vision: models/clip_vision/
+    style_models: models/style_models/
+    embeddings: models/embeddings/
+    diffusers: models/diffusers/
+    vae_approx: models/vae_approx/
+    controlnet: |
+        models/controlnet/
+        models/t2i_adapter/
+    model_patches: models/model_patches/
+    upscale_models: models/upscale_models/
+    latent_upscale_models: models/latent_upscale_models/
+    audio_encoders: models/audio_encoders/
+    audio_models: models/audio_models/
+    background_removal: models/background_removal/
+    frame_interpolation: models/frame_interpolation/
+    geometry_estimation: models/geometry_estimation/
+    optical_flow: models/optical_flow/
+    detection: models/detection/
