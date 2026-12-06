@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Remote script executed on Colab VM: install sfumato-ai/tela binary and panxxpan/Tela-H3-Studio
+# on local SSD (/content/Tela-H3-Studio) with Drive-backed outputs & configs.
+
+TELA_DIR="${TELA_DIR:-/content/Tela-H3-Studio}"
+TELA_ENGINE_TAG="${TELA_ENGINE_TAG:-v0.4.27}"
+STUDIO_REPO="${STUDIO_REPO:-https://github.com/panxxpan/Tela-H3-Studio.git}"
+STUDIO_BRANCH="${STUDIO_BRANCH:-main}"
+AI_STUDIO="${AI_STUDIO:-/content/drive/MyDrive/AI-Studio}"
+TELA_DRIVE="${AI_STUDIO}/Tela-Studio"
+
+mkdir -p /content/logs /content/tela-model-cache
+
+echo "[INFO] Checking ffmpeg, ffprobe, git, curl..."
+if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+  apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg git curl tar
+fi
+ffmpeg -version | head -n 2
+
+if [[ ! -d "${TELA_DIR}/.git" ]]; then
+  echo "[INFO] Cloning Tela-H3-Studio (${STUDIO_BRANCH}) into ${TELA_DIR}..."
+  git clone --branch "${STUDIO_BRANCH}" --depth 1 "${STUDIO_REPO}" "${TELA_DIR}"
+else
+  echo "[INFO] Updating Tela-H3-Studio at ${TELA_DIR}..."
+  git -C "${TELA_DIR}" fetch --depth 1 origin "${STUDIO_BRANCH}" || true
+  git -C "${TELA_DIR}" checkout "${STUDIO_BRANCH}"
+  git -C "${TELA_DIR}" pull --ff-only origin "${STUDIO_BRANCH}" || true
+fi
+
+# Install tela native C++/CUDA binary release into ${TELA_DIR}/bin
+if [[ ! -x "${TELA_DIR}/bin/tela" ]] || ! "${TELA_DIR}/bin/tela" --version 2>/dev/null | grep -q "${TELA_ENGINE_TAG#v}"; then
+  echo "[INFO] Downloading tela ${TELA_ENGINE_TAG} Linux x86_64 release..."
+  TMP_TELA="/tmp/tela-release-${TELA_ENGINE_TAG}"
+  rm -rf "$TMP_TELA"
+  mkdir -p "$TMP_TELA"
+  TAR_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/tela-linux-x86_64.tar.gz"
+  SHA_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/SHA256SUMS.txt"
+  curl -fsSL "$TAR_URL" -o "${TMP_TELA}/tela-linux-x86_64.tar.gz"
+  if curl -fsSL "$SHA_URL" -o "${TMP_TELA}/SHA256SUMS.txt" 2>/dev/null; then
+    (cd "$TMP_TELA" && grep "tela-linux-x86_64.tar.gz" SHA256SUMS.txt | sha256sum -c -)
+  fi
+  tar -xzf "${TMP_TELA}/tela-linux-x86_64.tar.gz" -C "${TELA_DIR}"
+  # Also ensure libtela_w4a4-linux-x86_64.so is present if distributed separately
+  if [[ ! -f "${TELA_DIR}/bin/libtela_w4a4-linux-x86_64.so" ]] && [[ ! -f "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so" ]]; then
+    SO_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/libtela_w4a4-linux-x86_64.so"
+    mkdir -p "${TELA_DIR}/lib"
+    curl -fsSL "$SO_URL" -o "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so" || true
+  fi
+  rm -rf "$TMP_TELA"
+fi
+
+chmod +x "${TELA_DIR}/bin/tela"
+ln -sf "${TELA_DIR}/bin/tela" /usr/local/bin/tela
+"${TELA_DIR}/bin/tela" --version
+
+# Create dedicated Python venv for Tela-H3-Studio web backend
+if [[ ! -d "${TELA_DIR}/.venv" ]]; then
+  if command -v uv >/dev/null 2>&1; then
+    uv venv "${TELA_DIR}/.venv" --python python3
+  else
+    python3 -m venv "${TELA_DIR}/.venv"
+  fi
+fi
+
+VENV_PY="${TELA_DIR}/.venv/bin/python"
+if command -v uv >/dev/null 2>&1; then
+  uv pip install --python "$VENV_PY" -r "${TELA_DIR}/requirements.txt"
+  uv pip install --python "$VENV_PY" --upgrade huggingface_hub hf_transfer
+else
+  "$VENV_PY" -m pip install --upgrade pip wheel
+  "$VENV_PY" -m pip install -r "${TELA_DIR}/requirements.txt"
+  "$VENV_PY" -m pip install --upgrade huggingface_hub hf_transfer
+fi
+
+# Persist outputs and configs to Google Drive AI-Studio/Tela-Studio/
+if [[ -d "${AI_STUDIO}" ]]; then
+  mkdir -p \
+    "${AI_STUDIO}/models/diffusion_models" \
+    "${AI_STUDIO}/models/text_encoders" \
+    "${AI_STUDIO}/models/vae" \
+    "${AI_STUDIO}/models/loras" \
+    "${TELA_DRIVE}/outputs/images" \
+    "${TELA_DRIVE}/outputs/videos" \
+    "${TELA_DRIVE}/outputs/swaps" \
+    "${TELA_DRIVE}/outputs/uploads" \
+    "${TELA_DRIVE}/outputs/cache" \
+    "${TELA_DRIVE}/config" \
+    "${TELA_DRIVE}/manifests"
+
+  if [[ ! -L "${TELA_DIR}/outputs" ]]; then
+    rm -rf "${TELA_DIR}/outputs"
+    ln -s "${TELA_DRIVE}/outputs" "${TELA_DIR}/outputs"
+  fi
+
+  for cfg_name in studio_config.json studio_recipes.json studio_prompts.json; do
+    drive_cfg="${TELA_DRIVE}/config/${cfg_name}"
+    local_cfg="${TELA_DIR}/${cfg_name}"
+    if [[ "$cfg_name" == "studio_config.json" ]] && [[ ! -f "$drive_cfg" ]]; then
+      echo '{"models_dir": "/content/drive/MyDrive/AI-Studio/models"}' > "$drive_cfg"
+    elif [[ ! -f "$drive_cfg" ]]; then
+      if [[ "$cfg_name" == "studio_recipes.json" ]]; then
+        echo '[]' > "$drive_cfg"
+      else
+        echo '{}' > "$drive_cfg"
+      fi
+    fi
+    if [[ ! -L "$local_cfg" ]]; then
+      rm -f "$local_cfg"
+      ln -s "$drive_cfg" "$local_cfg"
+    fi
+  done
+  echo "[INFO] Linked Tela-H3-Studio outputs and configs to ${TELA_DRIVE}"
+fi
+
+echo "[INFO] Running tela doctor..."
+LD_LIBRARY_PATH="${TELA_DIR}/lib:${TELA_DIR}/bin:${LD_LIBRARY_PATH:-}" "${TELA_DIR}/bin/tela" doctor --json || true
