@@ -1,0 +1,10 @@
+1.打开梯子
+2.打开chrome （huawang）
+3.打开桌面上的 ai-video 文件夹
+4.选中 start.ps1 ,　鼠标右键使用power shell 运行
+5. 会打开蓝色命令窗口尝试抢显卡
+6. 抢到显卡时会有个弹窗，在弹窗点确定
+7. 等一下会在 chrome 自动打开授权网址
+8. 在chrome自己操作授权完成后，自己切换到蓝色命令窗口，按 enter 键
+9. 会继续往下运行命令，直到自动在chrome打开comfyui 的页面
+10. 用完后关闭 蓝色命令窗口，然后在 ai-video 文件夹选中 stop.ps1 ，鼠标右键使用power shell 运行 
