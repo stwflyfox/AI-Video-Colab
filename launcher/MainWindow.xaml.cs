@@ -308,7 +308,14 @@ public partial class MainWindow : Window
 
         try
         {
-            // 0. Pre-flight check for any active GPU sessions on server
+            // 0. Ensure WSL Ubuntu-24.04 distro is running before querying Colab sessions
+            SetStage(1, "正在检查并启动 WSL2 Ubuntu-24.04...");
+            await WslHealthService.EnsureDistroRunningAsync(
+                "Ubuntu-24.04",
+                msg => AppendLog(msg, LogLevel.Info),
+                ct);
+
+            // 1. Pre-flight check for any active GPU sessions on server
             SetStage(1, "正在检查当前活跃的 Colab 显卡会话...");
             var activeSessions = await SessionGuardService.GetActiveGpuSessionsAsync(ct);
             string? reuseSessionArg = null;
@@ -456,7 +463,7 @@ public partial class MainWindow : Window
             }
             shouldStartAutoStatusRefresh = true;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             SetBadge("已取消", "#E5E7EB", "#374151");
             AppendLog("用户已取消当前操作。", LogLevel.Warning);
@@ -565,6 +572,11 @@ public partial class MainWindow : Window
 
         try
         {
+            await WslHealthService.EnsureDistroRunningAsync(
+                "Ubuntu-24.04",
+                msg => AppendLog(msg, LogLevel.Info),
+                ct);
+
             AppendLog($"正在断开本地 SSH 隧道并扫描 Colab 全部活跃实例...", LogLevel.Info);
             await _tunnel.StopTunnelAndCleanWslAsync(sessionName);
 
@@ -669,7 +681,7 @@ public partial class MainWindow : Window
             AppendLog($"[停机汇总] 本次关闭 {closedCount} 个云端实例，关闭失败 {failedCount} 个，当前服务端剩余活跃实例: {remaining.Count} 个。", LogLevel.Warning);
             return false;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             AppendLog("停止操作已取消。", LogLevel.Warning);
             return false;
@@ -792,8 +804,12 @@ public partial class MainWindow : Window
         CheckInstancesButton.IsEnabled = false;
         try
         {
-            AppendLog("[检查实例] 正在查询 Colab 服务端活跃实例...", LogLevel.Info);
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            AppendLog("[检查实例] 正在确认 WSL 与查询 Colab 服务端活跃实例...", LogLevel.Info);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+            await WslHealthService.EnsureDistroRunningAsync(
+                "Ubuntu-24.04",
+                msg => AppendLog(msg, LogLevel.Info),
+                cts.Token);
             sessions = await SessionGuardService.GetAllActiveSessionsAsync(cts.Token);
         }
         catch (Exception ex)
