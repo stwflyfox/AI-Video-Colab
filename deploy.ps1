@@ -1,6 +1,6 @@
 ﻿param(
     [bool]$ConfirmBilling = $true,
-    [ValidateSet("Auto", "G4", "A100")][string]$Gpu = "Auto",
+    [ValidateSet("Auto", "G4", "A100-HighMem", "A100-Std")][string]$Gpu = "Auto",
     [int]$RetryIntervalSeconds = 10,
     [bool]$AcceptH3License = $true,
     [switch]$IncludeOptionalModels,
@@ -20,33 +20,38 @@ if ($sessRes.ExitCode -ne 0) {
 }
 
 $targetSession = $script:SessionName
-$hasG4 = $sessRes.Output -match '\bh3-g4\b'
-$hasA100 = $sessRes.Output -match '\bh3-a100\b'
+$hasG4      = $sessRes.Output -match '\bh3-g4\b'
+$hasA100Hm  = $sessRes.Output -match '\b(h3-a100-hm|h3-a100)\b'
+$a100HmName = if ($hasA100Hm) { $Matches[1] } else { $null }
+$hasA100Std = $sessRes.Output -match '\bh3-a100-std\b'
 
-if ($Gpu -eq "G4" -and $hasG4) {
-    $targetSession = "h3-g4"
-    Set-ActiveSession $targetSession
-    Write-Host "[1/7] 复用已有 G4 会话 $targetSession" -ForegroundColor Green
-} elseif ($Gpu -eq "A100" -and $hasA100) {
-    $targetSession = "h3-a100"
-    Set-ActiveSession $targetSession
-    Write-Host "[1/7] 复用已有 A100 High-RAM 会话 $targetSession" -ForegroundColor Green
-} elseif ($Gpu -eq "Auto" -and ($hasG4 -or $hasA100)) {
-    $targetSession = if ($hasG4) { "h3-g4" } else { "h3-a100" }
+$reusable = switch ($Gpu) {
+    "G4"           { if ($hasG4) { "h3-g4" } }
+    "A100-HighMem" { $a100HmName }
+    "A100-Std"     { if ($hasA100Std) { "h3-a100-std" } }
+    default {
+        if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "h3-a100-std" }
+    }
+}
+
+if ($reusable) {
+    $targetSession = $reusable
     Set-ActiveSession $targetSession
     Write-Host "[1/7] 复用已有会话 $targetSession" -ForegroundColor Green
 } else {
     if (-not $ConfirmBilling) {
-        throw "未检测到运行中的本任务会话。申请 G4 (~10.05 CU/hr) 或 A100 High-RAM (~13.10 CU/hr) 属于计费操作，请确认余额后使用 -ConfirmBilling 参数重试。"
+        throw "未检测到运行中的本任务会话。申请 $Gpu 实例属于计费操作，请确认余额后使用 -ConfirmBilling 参数重试。"
     }
 
     $candidates = switch ($Gpu) {
-        "G4"   { @(@{ Session = "h3-g4";   Args = "--gpu G4";              Label = "G4" }) }
-        "A100" { @(@{ Session = "h3-a100"; Args = "--gpu A100 --high-mem"; Label = "A100 High-RAM" }) }
+        "G4"           { @(@{ Session = "h3-g4";       Args = "--gpu G4";              Label = "G4" }) }
+        "A100-HighMem" { @(@{ Session = "h3-a100-hm";  Args = "--gpu A100 --high-mem"; Label = "A100高内存" }) }
+        "A100-Std"     { @(@{ Session = "h3-a100-std"; Args = "--gpu A100";            Label = "A100标准版" }) }
         default {
             @(
-                @{ Session = "h3-g4";   Args = "--gpu G4";              Label = "G4" },
-                @{ Session = "h3-a100"; Args = "--gpu A100 --high-mem"; Label = "A100 High-RAM" }
+                @{ Session = "h3-g4";       Args = "--gpu G4";              Label = "G4" },
+                @{ Session = "h3-a100-hm";  Args = "--gpu A100 --high-mem"; Label = "A100高内存" },
+                @{ Session = "h3-a100-std"; Args = "--gpu A100";            Label = "A100标准版" }
             )
         }
     }
@@ -58,7 +63,7 @@ if ($Gpu -eq "G4" -and $hasG4) {
             # Re-check server sessions before each attempt to avoid duplicate allocation after timeout
             $chkSess = Invoke-WslBash "$script:ColabBin sessions" -AllowFailure
             if ($chkSess.ExitCode -eq 0) {
-                if ($chkSess.Output -match '\b(h3-g4|h3-a100)\b') {
+                if ($chkSess.Output -match '\b(h3-g4|h3-a100-hm|h3-a100|h3-a100-std)\b') {
                     $targetSession = $Matches[1]
                     Set-ActiveSession $targetSession
                     Write-Host "[1/7] 检测到会话 $targetSession 已在服务端就绪，直接复用。" -ForegroundColor Green
@@ -93,27 +98,71 @@ if ($Gpu -eq "G4" -and $hasG4) {
 
 # 2. Check Drive mount (must be mounted interactively if not already mounted)
 Write-Host "[2/7] 检查 Google Drive 挂载..." -ForegroundColor Yellow
-$driveCheck = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'test -d /content/drive/MyDrive && echo DRIVE_IS_MOUNTED || echo DRIVE_NOT_MOUNTED'"
+$driveCheck = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'test -d /content/drive/MyDrive && echo DRIVE_IS_MOUNTED || echo DRIVE_NOT_MOUNTED'" -AllowFailure
+if ($driveCheck.ExitCode -ne 0 -and $driveCheck.Output -match 'HTTP 401|HTTP 403|HTTP 404|Forbidden') {
+    throw "当前会话 $targetSession 的 Colab SSH 通道返回权限/失效错误（请先点击【强制停止】释放该旧实例后，再点击【一键启动】重建）：`n$($driveCheck.Output)"
+}
+if ($driveCheck.ExitCode -ne 0 -and $driveCheck.Output -match '429|Already-active SSH session') {
+    throw "检测到另一条 SSH 会话占用了 $targetSession 的连接，请先关闭原窗口或运行 .\stop.ps1。"
+}
 if ($driveCheck.Output -notmatch 'DRIVE_IS_MOUNTED') {
+    Write-Host "[DRIVE_AUTH_PROMPT]"
     Write-Host "Drive 尚未挂载，请按终端提示完成 Google Drive 交互授权：" -ForegroundColor Yellow
-    $dmCmd = @"
-export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=`$HOME/.local/bin/open-chrome-wsl
+    if ($env:AI_VIDEO_GUI -eq "1") {
+        $dmCmd = @"
+export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=true PYTHONUNBUFFERED=1
+FIFO="/tmp/ai_video_dm_in_`$`$.fifo"
+CONFIRM="/tmp/ai_video_dm_confirm.ok"
+rm -f "`$FIFO" "`$CONFIRM"
+mkfifo "`$FIFO"
+exec 3<>"`$FIFO"
+(
+  while [ ! -f "`$CONFIRM" ]; do
+    sleep 0.2
+  done
+  printf '\n' >&3
+  rm -f "`$CONFIRM"
+) &
+FEEDER_PID=`$!
+cleanup() {
+  kill "`$FEEDER_PID" 2>/dev/null || true
+  exec 3>&- 3<&- 2>/dev/null || true
+  rm -f "`$FIFO" "`$CONFIRM" /tmp/ai_video_dm.sh
+}
+trap cleanup EXIT
+pkill -f "[c]olab drivemount -s $targetSession" 2>/dev/null || true
+setsid -w "`$HOME/.local/bin/colab" drivemount -s $targetSession /content/drive <&3
+"@ -replace "`r`n", "`n"
+    } else {
+        $dmCmd = @"
+trap 'rm -f /tmp/ai_video_dm.sh' EXIT
+export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=`$HOME/.local/bin/open-chrome-wsl PYTHONUNBUFFERED=1
 $script:ColabBin drivemount -s $targetSession /content/drive
 "@ -replace "`r`n", "`n"
+    }
     $b64Dm = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($dmCmd))
-    & wsl -d Ubuntu-24.04 -- bash -lc "echo $b64Dm | base64 -d | bash"
+    $dmRunner = "echo $b64Dm | base64 -d > /tmp/ai_video_dm.sh && bash /tmp/ai_video_dm.sh"
+    & wsl -d Ubuntu-24.04 -- bash -lc $dmRunner
     $dmExit = $LASTEXITCODE
     $driveVerify = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'test -d /content/drive/MyDrive && echo DRIVE_IS_MOUNTED || echo DRIVE_NOT_MOUNTED'" -AllowFailure
+    if ($driveVerify.ExitCode -ne 0 -and $driveVerify.Output -match 'HTTP 401|HTTP 403|HTTP 404|Forbidden') {
+        throw "Drive 已触发挂载，但会话 $targetSession 的 Colab SSH 通道返回权限/失效错误（请先点击【强制停止】释放该旧实例后，再点击【一键启动】重建）：`n$($driveVerify.Output)"
+    }
     if ($driveVerify.Output -notmatch 'DRIVE_IS_MOUNTED') {
         Write-Warning "首次挂载未就绪（可能因网页授权等待超时），自动重置内核并重试挂载一次..."
         Invoke-WslBash "$script:ColabBin restart-kernel -s $targetSession" -AllowFailure | Out-Null
-        & wsl -d Ubuntu-24.04 -- bash -lc "echo $b64Dm | base64 -d | bash"
+        Write-Host "[DRIVE_AUTH_PROMPT]"
+        & wsl -d Ubuntu-24.04 -- bash -lc $dmRunner
         $dmExit = $LASTEXITCODE
         $driveVerify = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'test -d /content/drive/MyDrive && echo DRIVE_IS_MOUNTED || echo DRIVE_NOT_MOUNTED'" -AllowFailure
+        if ($driveVerify.ExitCode -ne 0 -and $driveVerify.Output -match 'HTTP 401|HTTP 403|HTTP 404|Forbidden') {
+            throw "会话 $targetSession 的 Colab SSH 通道返回权限/失效错误（请先点击【强制停止】释放该旧实例后，再点击【一键启动】重建）：`n$($driveVerify.Output)"
+        }
         if ($driveVerify.Output -notmatch 'DRIVE_IS_MOUNTED') {
             throw "Drive 挂载失败 (drivemount exit=$dmExit)"
         }
     }
+    Write-Host "[DRIVE_AUTH_VERIFIED]" -ForegroundColor Green
 }
 
 # 3. Upload scripts & configs
@@ -139,12 +188,12 @@ bash /content/ai-video-scripts/install-comfyui.sh
 bash /content/ai-video-scripts/restore-config.sh
 '@ -replace "`r`n", "`n"
 $b64Comfy = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($comfyCmd))
-Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'echo $b64Comfy | base64 -d | bash'"
+Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'echo $b64Comfy | base64 -d | bash'" -Stream | Out-Null
 
 # 6. Install plugins
 if (-not $SkipPlugins) {
     Write-Host "[6/7] 分批安装核心与扩展插件..." -ForegroundColor Yellow
-    Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'bash /content/ai-video-scripts/install-custom-nodes.sh all'"
+    Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'bash /content/ai-video-scripts/install-custom-nodes.sh all'" -Stream | Out-Null
 } else {
     Write-Host "[6/7] 跳过插件安装 (-SkipPlugins)" -ForegroundColor DarkGray
 }
@@ -161,7 +210,7 @@ if (-not $SkipModels) {
     } else {
         Write-Host "[7/7] 检查并下载/校验 MiniMax H3 权重（跳过已完整存在的 Drive 权重）..." -ForegroundColor Yellow
         $optFlag = if ($IncludeOptionalModels) { "true" } else { "false" }
-        Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'H3_LICENSE_ACCEPTED=true INCLUDE_OPTIONAL=$optFlag bash /content/ai-video-scripts/download-h3-models.sh'"
+        Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'H3_LICENSE_ACCEPTED=true INCLUDE_OPTIONAL=$optFlag bash /content/ai-video-scripts/download-h3-models.sh'" -Stream | Out-Null
     }
 } else {
     Write-Host "[7/7] 跳过模型下载 (-SkipModels)" -ForegroundColor DarkGray

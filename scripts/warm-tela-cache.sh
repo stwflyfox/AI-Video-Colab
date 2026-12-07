@@ -26,7 +26,10 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 ai_studio, tela_dir, cache_root, cache_ref2va_str, buffer_gb_str = sys.argv[1:6]
@@ -34,14 +37,45 @@ cache_ref2va = cache_ref2va_str.lower() == "true"
 buffer_bytes = int(buffer_gb_str) * (1024 ** 3)
 drive_models = os.path.join(ai_studio, "models")
 
+def detect_gpu_info():
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=5,
+        ).strip().splitlines()[0]
+        parts = [p.strip() for p in out.split(",")]
+        return parts[0], int(float(parts[1]))
+    except Exception:
+        return "Unknown", 0
+
+gpu_name, vram_mib = detect_gpu_info()
+use_high_precision = vram_mib >= 38000
+
+fl2va_int8 = "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors"
+fl2va_int4 = "diffusion_models/minimax-h3-fl2va-int4.safetensors"
+ref2va_int8 = "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+ref2va_int4 = "diffusion_models/minimax-h3-ref2va-int4.safetensors"
+
+if use_high_precision and os.path.isfile(os.path.join(drive_models, fl2va_int8)):
+    fl2va_rel = fl2va_int8
+    ref2va_rel = ref2va_int8 if os.path.isfile(os.path.join(drive_models, ref2va_int8)) else ref2va_int4
+    tier_label = "高精度档 (int8_convrot)"
+else:
+    fl2va_rel = fl2va_int4
+    ref2va_rel = ref2va_int4
+    tier_label = "轻量档 (INT4)"
+
+print(f"[CACHE TIER] GPU={gpu_name} ({vram_mib / 1024:.1f} GiB VRAM) -> {tier_label}", flush=True)
+
 hot_rel_paths = [
     "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
-    "diffusion_models/minimax-h3-fl2va-int4.safetensors",
+    fl2va_rel,
     "vae/minimax_h3_video_vae_int8_convrot.safetensors",
     "vae/minimax_h3_audio_vae_fp32.safetensors",
 ]
 if cache_ref2va:
-    hot_rel_paths.append("diffusion_models/minimax-h3-ref2va-int4.safetensors")
+    hot_rel_paths.append(ref2va_rel)
 
 def verify_safetensors(path, expected_size):
     if not os.path.isfile(path) or os.path.islink(path):
@@ -92,24 +126,59 @@ if to_copy:
         use_cache_dir = (cached_ok > 0)
     else:
         print(
-            f"[CACHE WARM] Copying {len(to_copy)} core Tela L4 model(s) ({needed_bytes / (1024**3):.2f} GiB) "
+            f"[CACHE WARM] Copying {len(to_copy)} core Tela model(s) ({needed_bytes / (1024**3):.2f} GiB) "
             f"to {cache_root} ...",
             flush=True,
         )
 
+        progress_lock = threading.Lock()
+        total_copied = 0
+
         def copy_one(item):
+            global total_copied
             rel, src, dst, src_size = item
+            name = os.path.basename(rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if os.path.islink(dst):
                 os.unlink(dst)
             part = dst + ".part"
+            file_start = time.monotonic()
+            last_report = file_start
+            file_copied = 0
+            last_reported_bytes = 0
+            print(f"[CACHE START] {name} ({src_size / (1024**3):.2f} GiB)", flush=True)
             try:
                 with open(src, "rb") as fsrc, open(part, "wb") as fdst:
-                    shutil.copyfileobj(fsrc, fdst, length=8 * 1024 * 1024)
+                    while True:
+                        buf = fsrc.read(8 * 1024 * 1024)
+                        if not buf:
+                            break
+                        fdst.write(buf)
+                        n = len(buf)
+                        file_copied += n
+                        with progress_lock:
+                            total_copied += n
+                            overall_copied = total_copied
+                        now = time.monotonic()
+                        if now - last_report >= 5.0:
+                            dt = now - last_report
+                            speed_mib = (file_copied - last_reported_bytes) / (1024 ** 2) / dt
+                            f_pct = (file_copied * 100.0 / src_size) if src_size else 100.0
+                            t_pct = (overall_copied * 100.0 / needed_bytes) if needed_bytes else 100.0
+                            print(
+                                f"[CACHE PROGRESS] {name}: {file_copied / (1024**3):.2f}/{src_size / (1024**3):.2f} GiB "
+                                f"({f_pct:.1f}%) | {speed_mib:.1f} MiB/s | "
+                                f"总进度 {overall_copied / (1024**3):.2f}/{needed_bytes / (1024**3):.2f} GiB ({t_pct:.1f}%)",
+                                flush=True,
+                            )
+                            last_report = now
+                            last_reported_bytes = file_copied
                 if not verify_safetensors(part, src_size):
                     raise RuntimeError(f"Cached file verification failed for {rel}")
                 os.replace(part, dst)
-                return rel, src_size
+                elapsed = max(0.01, time.monotonic() - file_start)
+                avg_mib = (src_size / (1024 ** 2)) / elapsed
+                return rel, src_size, elapsed, avg_mib
             except Exception:
                 try:
                     if os.path.exists(part):
@@ -120,9 +189,12 @@ if to_copy:
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             for fut in as_completed([pool.submit(copy_one, i) for i in to_copy]):
-                rel, sz = fut.result()
+                rel, sz, elapsed, avg_mib = fut.result()
                 cached_ok += 1
-                print(f"[CACHE READY] {rel} ({sz / (1024**3):.2f} GiB)", flush=True)
+                print(
+                    f"[CACHE READY] {rel} ({sz / (1024**3):.2f} GiB, 耗时 {elapsed:.1f}s, 均速 {avg_mib:.1f} MiB/s)",
+                    flush=True,
+                )
 
 # Symlink all remaining Drive models (e.g. ref2va, int8, image, loras) into cache_root
 if use_cache_dir:

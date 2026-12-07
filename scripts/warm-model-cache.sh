@@ -27,6 +27,8 @@ import os
 import shutil
 import struct
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 ai_studio, cache_root, comfy_dir, cache_ref2va_str, buffer_gb_str = sys.argv[1:6]
@@ -93,17 +95,52 @@ if to_copy:
             flush=True,
         )
 
+        progress_lock = threading.Lock()
+        total_copied = 0
+
         def copy_one(item):
+            global total_copied
             rel, src, dst, src_size = item
+            name = os.path.basename(rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             part = dst + ".part"
+            file_start = time.monotonic()
+            last_report = file_start
+            file_copied = 0
+            last_reported_bytes = 0
+            print(f"[CACHE START] {name} ({src_size / (1024**3):.2f} GiB)", flush=True)
             try:
                 with open(src, "rb") as fsrc, open(part, "wb") as fdst:
-                    shutil.copyfileobj(fsrc, fdst, length=8 * 1024 * 1024)
+                    while True:
+                        buf = fsrc.read(8 * 1024 * 1024)
+                        if not buf:
+                            break
+                        fdst.write(buf)
+                        n = len(buf)
+                        file_copied += n
+                        with progress_lock:
+                            total_copied += n
+                            overall_copied = total_copied
+                        now = time.monotonic()
+                        if now - last_report >= 5.0:
+                            dt = now - last_report
+                            speed_mib = (file_copied - last_reported_bytes) / (1024 ** 2) / dt
+                            f_pct = (file_copied * 100.0 / src_size) if src_size else 100.0
+                            t_pct = (overall_copied * 100.0 / needed_bytes) if needed_bytes else 100.0
+                            print(
+                                f"[CACHE PROGRESS] {name}: {file_copied / (1024**3):.2f}/{src_size / (1024**3):.2f} GiB "
+                                f"({f_pct:.1f}%) | {speed_mib:.1f} MiB/s | "
+                                f"总进度 {overall_copied / (1024**3):.2f}/{needed_bytes / (1024**3):.2f} GiB ({t_pct:.1f}%)",
+                                flush=True,
+                            )
+                            last_report = now
+                            last_reported_bytes = file_copied
                 if not verify_safetensors(part, src_size):
                     raise RuntimeError(f"Cached file verification failed for {rel}")
                 os.replace(part, dst)
-                return rel, src_size
+                elapsed = max(0.01, time.monotonic() - file_start)
+                avg_mib = (src_size / (1024 ** 2)) / elapsed
+                return rel, src_size, elapsed, avg_mib
             except Exception:
                 try:
                     if os.path.exists(part):
@@ -115,9 +152,12 @@ if to_copy:
         with ThreadPoolExecutor(max_workers=2) as pool:
             futs = [pool.submit(copy_one, item) for item in to_copy]
             for fut in as_completed(futs):
-                rel, sz = fut.result()
+                rel, sz, elapsed, avg_mib = fut.result()
                 cached_count += 1
-                print(f"[CACHE READY] {rel} ({sz / (1024**3):.2f} GiB)", flush=True)
+                print(
+                    f"[CACHE READY] {rel} ({sz / (1024**3):.2f} GiB, 耗时 {elapsed:.1f}s, 均速 {avg_mib:.1f} MiB/s)",
+                    flush=True,
+                )
 
 extra_yaml = os.path.join(comfy_dir, "extra_model_paths.yaml")
 if cached_count > 0 and os.path.isfile(extra_yaml):

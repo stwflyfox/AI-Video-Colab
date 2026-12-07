@@ -77,17 +77,29 @@ function ConvertTo-WslPath {
 function Invoke-WslBash {
     param(
         [Parameter(Mandatory)][string]$Command,
-        [switch]$AllowFailure
+        [switch]$AllowFailure,
+        [switch]$Stream
     )
     Ensure-WslDistroRunning
-    $fullCmd = "export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=`$HOME/.local/bin/open-chrome-wsl`n$Command`n"
+    $fullCmd = "export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=`$HOME/.local/bin/open-chrome-wsl PYTHONUNBUFFERED=1`n$Command`n"
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($fullCmd.Replace("`r`n", "`n")))
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        $rawOut = & wsl -d Ubuntu-24.04 -- bash -lc "echo $b64 | base64 -d | bash" 2>&1
-        $rc = $LASTEXITCODE
-        $out = ($rawOut | ForEach-Object { $_.ToString() }) -join "`n"
+        if ($Stream) {
+            $lines = New-Object System.Collections.Generic.List[string]
+            & wsl -d Ubuntu-24.04 -- bash -lc "echo $b64 | base64 -d | bash" 2>&1 | ForEach-Object {
+                $s = $_.ToString()
+                $lines.Add($s)
+                Write-Host $s
+            }
+            $rc = $LASTEXITCODE
+            $out = ($lines -join "`n")
+        } else {
+            $rawOut = & wsl -d Ubuntu-24.04 -- bash -lc "echo $b64 | base64 -d | bash" 2>&1
+            $rc = $LASTEXITCODE
+            $out = ($rawOut | ForEach-Object { $_.ToString() }) -join "`n"
+        }
     } finally {
         $ErrorActionPreference = $prevEap
     }
@@ -126,7 +138,7 @@ function Upload-WorkspaceConfigsAndScripts {
     $wslRoot = ConvertTo-WslPath $script:ProjectRoot
     $cmd = @"
 B64_ARCHIVE=`$(tar -C '$wslRoot' -czf - scripts/colab-common.sh scripts/init-drive-studio.sh scripts/install-comfyui.sh scripts/install-custom-nodes.sh scripts/download-h3-models.sh scripts/restore-config.sh scripts/warm-model-cache.sh scripts/start-comfyui.sh scripts/verify-environment.py configs/versions.json configs/extra_model_paths.yaml configs/comfy.settings.json | base64 -w0)
-$script:ColabBin ssh -s $Session -- "mkdir -p /content/ai-video-scripts /content/ai-video-configs && echo '`$B64_ARCHIVE' | base64 -d | tar --warning=no-timestamp -C /tmp -xzf - && cp -f /tmp/scripts/* /content/ai-video-scripts/ && cp -f /tmp/configs/* /content/ai-video-configs/ && rm -rf /tmp/scripts /tmp/configs && chmod +x /content/ai-video-scripts/*.sh /content/ai-video-scripts/*.py"
+$script:ColabBin ssh -s $Session -- "mkdir -p /content/ai-video-scripts /content/ai-video-configs && echo '`$B64_ARCHIVE' | base64 -d | tar --warning=no-timestamp -C /tmp -xzf - && cp -f /tmp/scripts/* /content/ai-video-scripts/ && cp -f /tmp/configs/* /content/ai-video-configs/ && rm -rf /tmp/scripts /tmp/configs && sed -i 's/\r$//' /content/ai-video-scripts/*.sh /content/ai-video-scripts/*.py && chmod +x /content/ai-video-scripts/*.sh /content/ai-video-scripts/*.py"
 "@
     Invoke-WslBash $cmd | Out-Null
 }

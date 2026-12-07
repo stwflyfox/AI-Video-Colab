@@ -34,11 +34,12 @@ sleep 1
 Invoke-WslBash $closeTunnelCmd -AllowFailure | Out-Null
 
 # 3. Check ComfyUI queue & staging .part files in one safe SSH call
+Write-Host "正在检查远端 ComfyUI 队列与 Drive 同步状态..." -ForegroundColor Yellow
 $preCheckCmd = @'
 set -euo pipefail
 Q=$(curl -fsS http://127.0.0.1:8188/queue 2>/dev/null || echo "NO_API")
 echo "QUEUE=$Q"
-PARTS=$(find /content/drive/MyDrive/AI-Studio -maxdepth 4 -name "*.part" 2>/dev/null || true)
+PARTS=$(timeout 8 find /content/drive/MyDrive/AI-Studio/models /content/drive/MyDrive/AI-Studio/output /content/drive/MyDrive/AI-Studio/Tela-Studio/outputs -maxdepth 3 -name "*.part" 2>/dev/null || true)
 echo "PARTS=$PARTS"
 '@ -replace "`r`n", "`n"
 $b64Pre = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($preCheckCmd))
@@ -74,5 +75,5 @@ sync
 }
 
 Write-Host "正在释放会话 $script:SessionName（仅操作本任务会话）..." -ForegroundColor Yellow
-Invoke-WslBash "$script:ColabBin stop -s $script:SessionName"
+Invoke-WslBash "$script:ColabBin stop -s $script:SessionName" -Stream | Out-Null
 Write-Host "会话 $script:SessionName 已安全释放，Google Drive 永久资源保留完好。" -ForegroundColor Green

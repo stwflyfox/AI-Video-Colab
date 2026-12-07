@@ -32,7 +32,7 @@ function Upload-TelaConfigsAndScripts {
     $wslRoot = ConvertTo-WslPath $script:ProjectRoot
     $cmd = @"
 B64_ARCHIVE=`$(tar -C '$wslRoot' -czf - scripts/install-tela-studio.sh scripts/download-tela-models.sh scripts/warm-tela-cache.sh scripts/start-tela-studio.sh configs/tela-versions.json | base64 -w0)
-$script:ColabBin ssh -s $Session -- "mkdir -p /content/tela-scripts /content/tela-configs && echo '`$B64_ARCHIVE' | base64 -d | tar --warning=no-timestamp -C /tmp -xzf - && cp -f /tmp/scripts/* /content/tela-scripts/ && cp -f /tmp/configs/* /content/tela-configs/ && rm -rf /tmp/scripts /tmp/configs && chmod +x /content/tela-scripts/*.sh"
+$script:ColabBin ssh -s $Session -- "mkdir -p /content/tela-scripts /content/tela-configs && echo '`$B64_ARCHIVE' | base64 -d | tar --warning=no-timestamp -C /tmp -xzf - && cp -f /tmp/scripts/* /content/tela-scripts/ && cp -f /tmp/configs/* /content/tela-configs/ && rm -rf /tmp/scripts /tmp/configs && sed -i 's/\r$//' /content/tela-scripts/*.sh && chmod +x /content/tela-scripts/*.sh"
 "@
     Invoke-WslBash $cmd | Out-Null
 }

@@ -1,7 +1,7 @@
 ﻿param(
     [string]$Project = "",
     [int]$Port = 8188,
-    [ValidateSet("Auto", "G4", "A100")][string]$Gpu = "Auto",
+    [ValidateSet("Auto", "G4", "A100-HighMem", "A100-Std")][string]$Gpu = "Auto",
     [int]$RetryIntervalSeconds = 10,
     [bool]$ConfirmBilling = $true,
     [bool]$AcceptH3License = $true,
@@ -36,13 +36,24 @@ if (-not $needDeploy) {
     if ($sessRes.ExitCode -ne 0) {
         throw "Colab CLI 未授权或会话查询失败，请先在 WSL 中完成登录：`n$($sessRes.Output)"
     }
-    $hasG4 = $sessRes.Output -match '\bh3-g4\b'
-    $hasA100 = $sessRes.Output -match '\bh3-a100\b'
-    if (-not $hasG4 -and -not $hasA100) {
+    $hasG4      = $sessRes.Output -match '\bh3-g4\b'
+    $hasA100Hm  = $sessRes.Output -match '\b(h3-a100-hm|h3-a100)\b'
+    $a100HmName = if ($hasA100Hm) { $Matches[1] } else { $null }
+    $hasA100Std = $sessRes.Output -match '\bh3-a100-std\b'
+
+    $detected = switch ($Gpu) {
+        "G4"           { if ($hasG4) { "h3-g4" } }
+        "A100-HighMem" { $a100HmName }
+        "A100-Std"     { if ($hasA100Std) { "h3-a100-std" } }
+        default {
+            if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "h3-a100-std" }
+        }
+    }
+
+    if (-not $detected) {
         Write-Host "未检测到运行中的实例，自动进入部署/重建流程 (deploy.ps1)..." -ForegroundColor Yellow
         $needDeploy = $true
     } else {
-        $detected = if ($hasG4) { "h3-g4" } else { "h3-a100" }
         Set-ActiveSession $detected
         $readyCheck = Invoke-WslBash "$script:ColabBin ssh -s $detected -- 'test -d /content/drive/MyDrive/AI-Studio -a -x /content/ComfyUI/.venv/bin/python -a -f /content/ComfyUI/main.py && echo ENV_READY || echo ENV_NOT_READY'" -AllowFailure
         if ($readyCheck.ExitCode -ne 0) {
@@ -78,8 +89,7 @@ Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'bash /content/ai
 if (-not $NoWarmCache) {
     $ref2vaFlag = if ($CacheRef2VA) { "true" } else { "false" }
     Write-Host "检查并按需预热 4 个核心 H3 权重到 Colab 本地高速盘 (/content/model-cache/)..." -ForegroundColor Yellow
-    $warmRes = Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'CACHE_REF2VA=$ref2vaFlag bash /content/ai-video-scripts/warm-model-cache.sh'"
-    if ($warmRes.Output) { Write-Host $warmRes.Output }
+    Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'CACHE_REF2VA=$ref2vaFlag bash /content/ai-video-scripts/warm-model-cache.sh'" -Stream | Out-Null
 }
 
 $projArg = if ($activeProj) { $activeProj } else { "" }

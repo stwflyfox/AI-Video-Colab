@@ -1,0 +1,171 @@
+<Window x:Class="AiVideoLauncher.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="AI Video Colab 控制台 (.NET 10)"
+        Width="980"
+        Height="720"
+        MinWidth="840"
+        MinHeight="600"
+        WindowStartupLocation="CenterScreen"
+        Background="#F3F4F6"
+        FontFamily="Microsoft YaHei UI, Segoe UI, sans-serif">
+
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Row 0: 顶部状态摘要栏 -->
+        <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Vertical">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="AI Video Colab 启动器" FontSize="17" FontWeight="Bold" Foreground="#111827" VerticalAlignment="Center"/>
+                        <Border x:Name="StatusBadge" Background="#E5E7EB" CornerRadius="10" Padding="10,3" Margin="12,0,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="StatusText" Text="未启动" FontSize="12" FontWeight="SemiBold" Foreground="#374151"/>
+                        </Border>
+                    </StackPanel>
+                    <TextBlock x:Name="WorkspacePathText" Text="工作区: 检测中..." FontSize="11.5" Foreground="#6B7280" Margin="0,4,0,0"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="#F9FAFB" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,8,0">
+                        <TextBlock x:Name="SessionPillText" Text="会话: --" FontSize="12" Foreground="#1F2937"/>
+                    </Border>
+                    <Border Background="#F9FAFB" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,8,0">
+                        <TextBlock x:Name="CuPillText" Text="CU: --" FontSize="12" Foreground="#1F2937"/>
+                    </Border>
+                    <Button x:Name="UrlLinkButton" Content="http://127.0.0.1:8188" Click="OnOpenWebClick"
+                            Background="#EFF6FF" BorderBrush="#BFDBFE" Foreground="#1D4ED8" FontWeight="SemiBold" FontSize="12" Padding="10,4"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Row 1: 核心控制与参数区 -->
+        <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
+            <StackPanel Orientation="Vertical">
+                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,8">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                        <TextBlock Text="应用模式:" VerticalAlignment="Center" FontSize="13" Foreground="#374151" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="ModeComboBox" Width="210" Height="30" VerticalContentAlignment="Center" SelectionChanged="OnModeSelectionChanged"/>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                        <TextBlock Text="GPU:" VerticalAlignment="Center" FontSize="13" Foreground="#374151" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="GpuComboBox" Width="115" Height="30" VerticalContentAlignment="Center"
+                                  DisplayMemberPath="DisplayName"
+                                  ToolTip="Auto 顺序: G4 → A100高内存 → A100标准版 → L4"/>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                        <TextBlock Text="端口:" VerticalAlignment="Center" FontSize="13" Foreground="#374151" Margin="0,0,6,0"/>
+                        <TextBox x:Name="PortTextBox" Width="70" Height="30" VerticalContentAlignment="Center" Text="8188"/>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                        <TextBlock Text="Chrome Profile:" VerticalAlignment="Center" FontSize="12.5" Foreground="#4B5563" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="ChromeProfileComboBox" Width="210" Height="30" VerticalContentAlignment="Center"
+                                  DisplayMemberPath="DisplayName" SelectionChanged="OnChromeProfileSelectionChanged"
+                                  ToolTip="自动读取本机 Chrome 配置文件（默认或具体账号）"/>
+                    </StackPanel>
+
+                    <Button x:Name="StartButton" Content="一键启动" Click="OnStartClick"
+                            Background="#2563EB" BorderBrush="#1D4ED8" Foreground="#FFFFFF" FontWeight="Bold" MinWidth="96" Height="32" Margin="0,0,8,4"/>
+                    <Button x:Name="StopButton" Content="安全停止" Click="OnSafeStopClick"
+                            Background="#DC2626" BorderBrush="#B91C1C" Foreground="#FFFFFF" FontWeight="Bold" MinWidth="96" Height="32" Margin="0,0,8,4"/>
+                    <Button x:Name="CancelButton" Content="取消操作" Click="OnCancelOperationClick" IsEnabled="False"
+                            MinWidth="84" Height="32" Margin="0,0,0,4"/>
+                </WrapPanel>
+
+                <WrapPanel VerticalAlignment="Center">
+                    <CheckBox x:Name="AutoOpenChromeCheckBox" Content="启动后自动打开 Chrome" IsChecked="True" VerticalAlignment="Center" Margin="0,2,16,2"/>
+                    <CheckBox x:Name="SkipWarmCacheCheckBox" Content="跳过模型预热" VerticalAlignment="Center" Margin="0,2,16,2"/>
+                    <CheckBox x:Name="SkipModelsCheckBox" Content="跳过模型下载" VerticalAlignment="Center" Margin="0,2,16,2"/>
+                    <CheckBox x:Name="LanShareCheckBox" Content="开启局域网共享(需管理员)" VerticalAlignment="Center" Margin="0,2,18,2"/>
+
+                    <Button x:Name="OpenWebButton" Content="打开网页" Click="OnOpenWebClick" Padding="10,4" FontSize="12" Margin="0,0,6,0"/>
+                    <Button x:Name="RefreshStatusButton" Content="刷新状态" Click="OnRefreshStatusClick" Padding="10,4" FontSize="12" Margin="0,0,6,0"/>
+                    <Button x:Name="ReconnectTunnelButton" Content="重连隧道" Click="OnReconnectTunnelClick" Padding="10,4" FontSize="12" Margin="0,0,6,0"/>
+                    <Button x:Name="ForceStopButton" Content="强制停止" Click="OnForceStopClick" Padding="10,4" FontSize="12" Foreground="#B91C1C" BorderBrush="#FCA5A5"/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Row 2: 8 阶段进度条 -->
+        <Border Grid.Row="2" Background="#FFFFFF" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
+            <StackPanel Orientation="Vertical">
+                <DockPanel Margin="0,0,0,6">
+                    <TextBlock x:Name="PhaseTitleText" Text="当前阶段: 待命" FontSize="12.5" FontWeight="SemiBold" Foreground="#1F2937"/>
+                    <TextBlock x:Name="PhasePercentText" Text="0 / 8" FontSize="12" Foreground="#6B7280" HorizontalAlignment="Right"/>
+                </DockPanel>
+                <ProgressBar x:Name="StageProgressBar" Minimum="0" Maximum="8" Value="0" Height="8" Foreground="#2563EB" Background="#E5E7EB"/>
+                <UniformGrid x:Name="StagePillsGrid" Columns="8" Margin="0,8,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Row 3: 按需引导与告警条 -->
+        <StackPanel Grid.Row="3" Orientation="Vertical">
+            <!-- WSL LxssManager StopPending 告警条 -->
+            <Border x:Name="WslAlertBanner" Visibility="Collapsed" Background="#FEF2F2" BorderBrush="#FCA5A5" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,10">
+                <DockPanel>
+                    <Button x:Name="FixWslButton" DockPanel.Dock="Right" Content="管理员修复 WSL 服务" Click="OnFixWslClick"
+                            Background="#DC2626" BorderBrush="#B91C1C" Foreground="#FFFFFF" FontWeight="SemiBold" Margin="10,0,0,0"/>
+                    <StackPanel Orientation="Vertical" VerticalAlignment="Center">
+                        <TextBlock x:Name="WslAlertTitle" Text="检测到 Windows WSL2 服务 (LxssManager) 卡在 StopPending 状态" FontWeight="Bold" Foreground="#991B1B" FontSize="13"/>
+                        <TextBlock x:Name="WslAlertDetail" Text="继续调用 wsl.exe 会导致无响应，请点击右侧按钮提权修复后再启动。" Foreground="#7F1D1D" FontSize="12" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- Google Drive 授权引导条（方案 A） -->
+            <Border x:Name="DriveAuthBanner" Visibility="Collapsed" Background="#FFFBEB" BorderBrush="#FCD34D" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,10">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                        <Button x:Name="ReopenDriveAuthUrlButton" Content="打开/重开授权页" Click="OnReopenDriveAuthUrlClick" Margin="0,0,8,0"/>
+                        <Button x:Name="ConfirmDriveAuthButton" Content="我已完成授权，继续" Click="OnConfirmDriveAuthClick"
+                                Background="#059669" BorderBrush="#047857" Foreground="#FFFFFF" FontWeight="Bold"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Vertical" VerticalAlignment="Center">
+                        <TextBlock Text="需要完成 Google Drive 交互授权（方案 A）" FontWeight="Bold" Foreground="#92400E" FontSize="13"/>
+                        <TextBlock x:Name="DriveAuthHintText" Text="请在自动打开的 Chrome 页面中点击允许 Google Drive 访问，完成后直接点击右侧绿色【我已完成授权，继续】按钮（无需切回命令行按回车）。"
+                                   TextWrapping="Wrap" Foreground="#78350F" FontSize="12" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </StackPanel>
+
+        <!-- Row 4: 实时过程日志区 -->
+        <Border Grid.Row="4" Background="#111827" BorderBrush="#374151" BorderThickness="1" CornerRadius="8" Padding="10">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <DockPanel Grid.Row="0" Margin="2,0,2,8">
+                    <TextBlock Text="实时执行日志" FontSize="12.5" FontWeight="SemiBold" Foreground="#D1D5DB" VerticalAlignment="Center"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="复制日志" Click="OnCopyLogsClick" Background="#1F2937" BorderBrush="#374151" Foreground="#E5E7EB" Padding="8,3" FontSize="11.5" Margin="0,0,6,0"/>
+                        <Button Content="清空日志" Click="OnClearLogsClick" Background="#1F2937" BorderBrush="#374151" Foreground="#E5E7EB" Padding="8,3" FontSize="11.5"/>
+                    </StackPanel>
+                </DockPanel>
+
+                <RichTextBox x:Name="LogRichTextBox" Grid.Row="1"
+                             Background="#0B1120" Foreground="#E5E7EB" BorderThickness="0"
+                             FontFamily="Consolas, Microsoft YaHei UI" FontSize="12"
+                             IsReadOnly="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                             Padding="6">
+                    <FlowDocument LineHeight="18"/>
+                </RichTextBox>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

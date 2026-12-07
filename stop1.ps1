@@ -22,11 +22,12 @@ sleep 1
 Invoke-WslBash $closeTunnelCmd -AllowFailure | Out-Null
 
 # 2. Check remote running tela tasks & Drive .part files
+Write-Host "正在检查远端 Tela 渲染任务与 Drive 同步状态..." -ForegroundColor Yellow
 $preCheckCmd = @'
 set -euo pipefail
 RUNNING_TELA=$(ps aux | grep -E '[t]ela (render|quantize)' || true)
 echo "RUNNING_TELA=$RUNNING_TELA"
-PARTS=$(find /content/drive/MyDrive/AI-Studio -maxdepth 4 -name "*.part" 2>/dev/null || true)
+PARTS=$(timeout 8 find /content/drive/MyDrive/AI-Studio/models /content/drive/MyDrive/AI-Studio/output /content/drive/MyDrive/AI-Studio/Tela-Studio/outputs -maxdepth 3 -name "*.part" 2>/dev/null || true)
 echo "PARTS=$PARTS"
 '@ -replace "`r`n", "`n"
 $b64Pre = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($preCheckCmd))
@@ -56,5 +57,5 @@ sync
 }
 
 Write-Host "正在释放会话 $script:TelaSessionName（仅操作 Tela 会话）..." -ForegroundColor Yellow
-Invoke-WslBash "$script:ColabBin stop -s $script:TelaSessionName"
+Invoke-WslBash "$script:ColabBin stop -s $script:TelaSessionName" -Stream | Out-Null
 Write-Host "会话 $script:TelaSessionName 已安全释放，Google Drive 永久资源（模型/输出/配置）保留完好。" -ForegroundColor Green

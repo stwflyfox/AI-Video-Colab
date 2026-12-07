@@ -19,7 +19,32 @@ if [[ ! -f "${TELA_DIR}/run_tela.py" ]] || [[ ! -x "${TELA_DIR}/bin/tela" ]]; th
   exit 1
 fi
 
-mkdir -p /content/logs
+mkdir -p /content/logs "${AI_STUDIO}/output/video" "${AI_STUDIO}/output/images" "${AI_STUDIO}/Tela-Studio/outputs/swaps" "${AI_STUDIO}/Tela-Studio/outputs/uploads" "${AI_STUDIO}/Tela-Studio/outputs/cache"
+
+# Ensure Tela outputs/videos -> AI-Studio/output/video & outputs/images -> AI-Studio/output/images
+if [[ -L "${TELA_DIR}/outputs" ]]; then
+  rm -f "${TELA_DIR}/outputs"
+fi
+mkdir -p "${TELA_DIR}/outputs"
+for pair in \
+  "videos:${AI_STUDIO}/output/video" \
+  "images:${AI_STUDIO}/output/images" \
+  "swaps:${AI_STUDIO}/Tela-Studio/outputs/swaps" \
+  "uploads:${AI_STUDIO}/Tela-Studio/outputs/uploads" \
+  "cache:${AI_STUDIO}/Tela-Studio/outputs/cache"
+do
+  sub="${pair%%:*}"
+  target="${pair#*:}"
+  link_path="${TELA_DIR}/outputs/${sub}"
+  if [[ -L "$link_path" ]]; then
+    [[ "$(readlink "$link_path")" == "$target" ]] && continue
+    rm -f "$link_path"
+  elif [[ -d "$link_path" ]]; then
+    cp -an "${link_path}/." "${target}/" 2>/dev/null || true
+    rm -rf "$link_path"
+  fi
+  ln -s "$target" "$link_path"
+done
 
 # Stop existing managed Tela Studio process cleanly if running
 if [[ -f "$PID_FILE" ]]; then

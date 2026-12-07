@@ -50,6 +50,7 @@ DIRS=(
   "assets/reference"
   "projects"
   "output/images"
+  "output/video"
   "output/videos"
   "output/audio"
   "output/preview"

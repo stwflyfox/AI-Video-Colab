@@ -1,6 +1,6 @@
 ﻿param(
     [int]$Port = 17860,
-    [ValidateSet("L4", "Auto", "G4", "A100", "H100")][string]$Gpu = "L4",
+    [ValidateSet("Auto", "G4", "A100-HighMem", "A100-Std", "L4")][string]$Gpu = "Auto",
     [int]$RetryIntervalSeconds = 10,
     [bool]$ConfirmBilling = $true,
     [bool]$AcceptH3License = $true,
@@ -27,18 +27,19 @@ if ($sessRes.ExitCode -ne 0) {
     throw "Colab CLI 未授权或会话查询失败，请先在 WSL 中完成登录：`n$($sessRes.Output)"
 }
 
-$hasL4   = $sessRes.Output -match '\btela-l4\b'
-$hasG4   = $sessRes.Output -match '\btela-g4\b'
-$hasA100 = $sessRes.Output -match '\btela-a100\b'
-$hasH100 = $sessRes.Output -match '\btela-h100\b'
+$hasG4      = $sessRes.Output -match '\btela-g4\b'
+$hasA100Hm  = $sessRes.Output -match '\b(tela-a100-hm|tela-a100)\b'
+$a100HmName = if ($hasA100Hm) { $Matches[1] } else { $null }
+$hasA100Std = $sessRes.Output -match '\btela-a100-std\b'
+$hasL4      = $sessRes.Output -match '\btela-l4\b'
 
 $targetSession = switch ($Gpu) {
-    "L4"   { if ($hasL4) { "tela-l4" } }
-    "G4"   { if ($hasG4) { "tela-g4" } }
-    "A100" { if ($hasA100) { "tela-a100" } }
-    "H100" { if ($hasH100) { "tela-h100" } }
+    "G4"           { if ($hasG4) { "tela-g4" } }
+    "A100-HighMem" { $a100HmName }
+    "A100-Std"     { if ($hasA100Std) { "tela-a100-std" } }
+    "L4"           { if ($hasL4) { "tela-l4" } }
     default {
-        if ($hasL4) { "tela-l4" } elseif ($hasG4) { "tela-g4" } elseif ($hasA100) { "tela-a100" } elseif ($hasH100) { "tela-h100" }
+        if ($hasG4) { "tela-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "tela-a100-std" } elseif ($hasL4) { "tela-l4" }
     }
 }
 
@@ -48,16 +49,16 @@ if (-not $targetSession) {
     }
 
     $candidates = switch ($Gpu) {
-        "L4"   { @(@{ Session = "tela-l4";   Args = "--gpu L4";              Label = "L4" }) }
-        "G4"   { @(@{ Session = "tela-g4";   Args = "--gpu G4";              Label = "G4" }) }
-        "A100" { @(@{ Session = "tela-a100"; Args = "--gpu A100 --high-mem"; Label = "A100 High-RAM" }) }
-        "H100" { @(@{ Session = "tela-h100"; Args = "--gpu H100";            Label = "H100" }) }
+        "G4"           { @(@{ Session = "tela-g4";       Args = "--gpu G4";              Label = "G4" }) }
+        "A100-HighMem" { @(@{ Session = "tela-a100-hm";  Args = "--gpu A100 --high-mem"; Label = "A100高内存" }) }
+        "A100-Std"     { @(@{ Session = "tela-a100-std"; Args = "--gpu A100";            Label = "A100标准版" }) }
+        "L4"           { @(@{ Session = "tela-l4";       Args = "--gpu L4";              Label = "L4" }) }
         default {
             @(
-                @{ Session = "tela-l4";   Args = "--gpu L4";              Label = "L4" },
-                @{ Session = "tela-g4";   Args = "--gpu G4";              Label = "G4" },
-                @{ Session = "tela-a100"; Args = "--gpu A100 --high-mem"; Label = "A100 High-RAM" },
-                @{ Session = "tela-h100"; Args = "--gpu H100";            Label = "H100" }
+                @{ Session = "tela-g4";       Args = "--gpu G4";              Label = "G4" },
+                @{ Session = "tela-a100-hm";  Args = "--gpu A100 --high-mem"; Label = "A100高内存" },
+                @{ Session = "tela-a100-std"; Args = "--gpu A100";            Label = "A100标准版" },
+                @{ Session = "tela-l4";       Args = "--gpu L4";              Label = "L4" }
             )
         }
     }
@@ -67,7 +68,7 @@ if (-not $targetSession) {
     while (-not $allocated) {
         foreach ($cand in $candidates) {
             $chkSess = Invoke-WslBash "$script:ColabBin sessions" -AllowFailure
-            if ($chkSess.ExitCode -eq 0 -and $chkSess.Output -match '\b(tela-l4|tela-g4|tela-a100|tela-h100)\b') {
+            if ($chkSess.ExitCode -eq 0 -and $chkSess.Output -match '\b(tela-g4|tela-a100-hm|tela-a100|tela-a100-std|tela-l4)\b') {
                 $targetSession = $Matches[1]
                 Set-TelaActiveSession $targetSession
                 Write-Host "[1/5] 检测到会话 $targetSession 已在服务端就绪，直接复用。" -ForegroundColor Green
@@ -105,6 +106,9 @@ if (-not $targetSession) {
 # 2. Check Drive mount (popup + Chrome auto-open + retry safeguard)
 Write-Host "[2/5] 检查 Google Drive 挂载..." -ForegroundColor Yellow
 $driveCheck = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'test -d /content/drive/MyDrive && echo DRIVE_IS_MOUNTED || echo DRIVE_NOT_MOUNTED'" -AllowFailure
+if ($driveCheck.ExitCode -ne 0 -and $driveCheck.Output -match 'HTTP 401|HTTP 403|HTTP 404|Forbidden') {
+    throw "当前会话 $targetSession 的 Colab SSH 通道返回权限/失效错误（请先点击【强制停止】释放该旧实例后，再点击【一键启动】重建）：`n$($driveCheck.Output)"
+}
 if ($driveCheck.ExitCode -ne 0 -and $driveCheck.Output -match '429|Already-active SSH session') {
     throw "检测到另一条 SSH 会话占用了 $targetSession 的连接，请先关闭原窗口或运行 .\stop1.ps1。"
 }
@@ -117,25 +121,63 @@ if ($driveCheck.Output -notmatch 'DRIVE_IS_MOUNTED') {
             throw "用户取消了 Google Drive 挂载。"
         }
     }
+    Write-Host "[DRIVE_AUTH_PROMPT]"
     Write-Host "Drive 尚未挂载，请按终端提示完成 Google Drive 交互授权：" -ForegroundColor Yellow
-    $dmCmd = @"
-export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=`$HOME/.local/bin/open-chrome-wsl
+    if ($env:AI_VIDEO_GUI -eq "1") {
+        $dmCmd = @"
+export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=true PYTHONUNBUFFERED=1
+FIFO="/tmp/ai_video_dm_in_`$`$.fifo"
+CONFIRM="/tmp/ai_video_dm_confirm.ok"
+rm -f "`$FIFO" "`$CONFIRM"
+mkfifo "`$FIFO"
+exec 3<>"`$FIFO"
+(
+  while [ ! -f "`$CONFIRM" ]; do
+    sleep 0.2
+  done
+  printf '\n' >&3
+  rm -f "`$CONFIRM"
+) &
+FEEDER_PID=`$!
+cleanup() {
+  kill "`$FEEDER_PID" 2>/dev/null || true
+  exec 3>&- 3<&- 2>/dev/null || true
+  rm -f "`$FIFO" "`$CONFIRM" /tmp/ai_video_dm.sh
+}
+trap cleanup EXIT
+pkill -f "[c]olab drivemount -s $targetSession" 2>/dev/null || true
+setsid -w "`$HOME/.local/bin/colab" drivemount -s $targetSession /content/drive <&3
+"@ -replace "`r`n", "`n"
+    } else {
+        $dmCmd = @"
+trap 'rm -f /tmp/ai_video_dm.sh' EXIT
+export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=`$HOME/.local/bin/open-chrome-wsl PYTHONUNBUFFERED=1
 $script:ColabBin drivemount -s $targetSession /content/drive
 "@ -replace "`r`n", "`n"
+    }
     $b64Dm = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($dmCmd))
-    & wsl -d Ubuntu-24.04 -- bash -lc "echo $b64Dm | base64 -d | bash"
+    $dmRunner = "echo $b64Dm | base64 -d > /tmp/ai_video_dm.sh && bash /tmp/ai_video_dm.sh"
+    & wsl -d Ubuntu-24.04 -- bash -lc $dmRunner
     $dmExit = $LASTEXITCODE
     $driveVerify = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'test -d /content/drive/MyDrive && echo DRIVE_IS_MOUNTED || echo DRIVE_NOT_MOUNTED'" -AllowFailure
+    if ($driveVerify.ExitCode -ne 0 -and $driveVerify.Output -match 'HTTP 401|HTTP 403|HTTP 404|Forbidden') {
+        throw "Drive 已触发挂载，但会话 $targetSession 的 Colab SSH 通道返回权限/失效错误（请先点击【强制停止】释放该旧实例后，再点击【一键启动】重建）：`n$($driveVerify.Output)"
+    }
     if ($driveVerify.Output -notmatch 'DRIVE_IS_MOUNTED') {
         Write-Warning "首次挂载未就绪（可能因网页授权等待超时），自动重置内核并重试挂载一次..."
         Invoke-WslBash "$script:ColabBin restart-kernel -s $targetSession" -AllowFailure | Out-Null
-        & wsl -d Ubuntu-24.04 -- bash -lc "echo $b64Dm | base64 -d | bash"
+        Write-Host "[DRIVE_AUTH_PROMPT]"
+        & wsl -d Ubuntu-24.04 -- bash -lc $dmRunner
         $dmExit = $LASTEXITCODE
         $driveVerify = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'test -d /content/drive/MyDrive && echo DRIVE_IS_MOUNTED || echo DRIVE_NOT_MOUNTED'" -AllowFailure
+        if ($driveVerify.ExitCode -ne 0 -and $driveVerify.Output -match 'HTTP 401|HTTP 403|HTTP 404|Forbidden') {
+            throw "会话 $targetSession 的 Colab SSH 通道返回权限/失效错误（请先点击【强制停止】释放该旧实例后，再点击【一键启动】重建）：`n$($driveVerify.Output)"
+        }
         if ($driveVerify.Output -notmatch 'DRIVE_IS_MOUNTED') {
             throw "Drive 挂载失败 (drivemount exit=$dmExit)"
         }
     }
+    Write-Host "[DRIVE_AUTH_VERIFIED]" -ForegroundColor Green
 }
 
 # 3. Sync Tela scripts & install/verify Tela-H3-Studio + tela engine + models
@@ -152,7 +194,7 @@ if (-not $needInstall) {
 
 if ($needInstall) {
     Write-Host "[3/5] 安装/更新 tela v0.4.27 引擎与 Tela-H3-Studio 中文版..." -ForegroundColor Yellow
-    Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'bash /content/tela-scripts/install-tela-studio.sh'"
+    Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'bash /content/tela-scripts/install-tela-studio.sh'" -Stream | Out-Null
 } else {
     Write-Host "[3/5] Tela-H3-Studio 已就绪，跳过重复安装。" -ForegroundColor Green
 }
@@ -161,18 +203,17 @@ if (-not $SkipModels) {
     if ($AcceptH3License) {
         Write-Host "[4/5] 校验并按需补齐 Tela + L4 H3 权重（复用 Drive 存量，跳过已有文件）..." -ForegroundColor Yellow
         $optFlag = if ($IncludeOptionalModels) { "true" } else { "false" }
-        Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'H3_LICENSE_ACCEPTED=true INCLUDE_OPTIONAL=$optFlag bash /content/tela-scripts/download-tela-models.sh'"
+        Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'H3_LICENSE_ACCEPTED=true INCLUDE_OPTIONAL=$optFlag bash /content/tela-scripts/download-tela-models.sh'" -Stream | Out-Null
     } else {
         Write-Warning "未启用 -AcceptH3License，跳过新模型下载，仅复用 Drive 已有模型。"
     }
 }
 
-# 4. Warm local SSD cache for L4 & start Tela-H3-Studio
+# 4. Warm local SSD cache by GPU VRAM tier & start Tela-H3-Studio
 if (-not $NoWarmCache) {
     $ref2vaFlag = if ($CacheRef2VA) { "true" } else { "false" }
-    Write-Host "[5/5] 按需预热 Tela + L4 核心权重到本地高速盘 (/content/tela-model-cache)..." -ForegroundColor Yellow
-    $warmRes = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'CACHE_REF2VA=$ref2vaFlag bash /content/tela-scripts/warm-tela-cache.sh'"
-    if ($warmRes.Output) { Write-Host $warmRes.Output }
+    Write-Host "[5/5] 按当前 GPU 显存分档预热 Tela 核心权重到本地高速盘 (/content/tela-model-cache)..." -ForegroundColor Yellow
+    Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'CACHE_REF2VA=$ref2vaFlag bash /content/tela-scripts/warm-tela-cache.sh'" -Stream | Out-Null
 } else {
     $noWarmCmd = @'
 /content/Tela-H3-Studio/.venv/bin/python - << 'PYEOF'
