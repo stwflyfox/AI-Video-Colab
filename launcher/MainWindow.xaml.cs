@@ -271,6 +271,11 @@ public partial class MainWindow : Window
 
     private async void OnStartClick(object sender, RoutedEventArgs e)
     {
+        await RunStartWorkflowAsync();
+    }
+
+    private async Task RunStartWorkflowAsync()
+    {
         if (_isWorkflowRunning || string.IsNullOrWhiteSpace(_workspaceRoot))
         {
             return;
@@ -437,7 +442,7 @@ public partial class MainWindow : Window
             if (!ready)
             {
                 SetBadge("隧道未就绪", "#FEF3C7", "#92400E");
-                AppendLog($"端口 {port} 在 90 秒内未返回就绪响应，可检查远端日志或点击【重连隧道】。", LogLevel.Warning);
+                AppendLog($"端口 {port} 在 90 秒内未返回就绪响应，可检查远端日志或点击【检查实例】。", LogLevel.Warning);
                 return;
             }
 
@@ -772,7 +777,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OnReconnectTunnelClick(object sender, RoutedEventArgs e)
+    private async void OnCheckInstancesClick(object sender, RoutedEventArgs e)
     {
         if (_isWorkflowRunning || string.IsNullOrWhiteSpace(_workspaceRoot))
         {
@@ -783,28 +788,65 @@ public partial class MainWindow : Window
             return;
         }
 
-        var port = GetConfiguredPort();
-        var sessionName = SessionConfigReader.ReadActiveSession(_workspaceRoot, _currentProfile);
-        UpdateUrlDisplay(port);
-
-        AppendLog($"正在重连 SSH 隧道 -> http://127.0.0.1:{port} ({sessionName})...", LogLevel.Info);
-        await _tunnel.StopTunnelAndCleanWslAsync(sessionName);
-
-        _tunnel.StartTunnel(sessionName, port, (line, isErr) =>
-            Dispatcher.BeginInvoke(() => AppendLog(line, isErr ? LogLevel.Warning : LogLevel.Info)),
-            _currentProfile.HealthPath);
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(65));
-        var ok = await _tunnel.WaitForHttpReadyAsync($"http://127.0.0.1:{port}{_currentProfile.HealthPath}", TimeSpan.FromSeconds(60), cts.Token);
-        if (ok)
+        List<ActiveColabSession> sessions;
+        CheckInstancesButton.IsEnabled = false;
+        try
         {
-            SetBadge("运行中", "#D1FAE5", "#065F46");
-            AppendLog("隧道重连成功，本地端口服务已恢复。", LogLevel.Success);
+            AppendLog("[检查实例] 正在查询 Colab 服务端活跃实例...", LogLevel.Info);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            sessions = await SessionGuardService.GetAllActiveSessionsAsync(cts.Token);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[检查实例] 查询失败: {ex.Message}", LogLevel.Error);
+            System.Windows.MessageBox.Show(
+                $"查询 Colab 活跃实例失败：\n{ex.Message}",
+                "检查实例失败",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            return;
+        }
+        finally
+        {
+            CheckInstancesButton.IsEnabled = !_isWorkflowRunning;
+        }
+
+        if (sessions.Count == 0)
+        {
+            AppendLog("[检查实例] 当前 Colab 服务端没有任何活跃实例。", LogLevel.Info);
+            BringToForeground();
+            System.Windows.MessageBox.Show(
+                "当前 Colab 服务端没有任何活跃实例。",
+                "检查实例",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        AppendLog($"[检查实例] 检测到 {sessions.Count} 个活跃 Colab 云端实例：", LogLevel.Info);
+        foreach (var s in sessions)
+        {
+            AppendLog($"[检查实例]   • [{s.Name}] | Endpoint={s.Endpoint} | 硬件={s.Hardware} ({s.Shape}, {s.Variant})", LogLevel.Info);
+        }
+
+        var descLines = string.Join("\n", sessions.Select(s =>
+            $"• [{s.Name}] ({s.Endpoint}) 硬件: {s.Hardware} ({s.Shape}, {s.Variant})"));
+        BringToForeground();
+        var action = ShowCheckInstancesActionDialog(sessions.Count, descLines);
+
+        if (action == CheckInstancesAction.Restart)
+        {
+            AppendLog("[检查实例] 用户选择重新启动，正在调用【一键启动】...", LogLevel.Info);
+            await RunStartWorkflowAsync();
+        }
+        else if (action == CheckInstancesAction.SafeStop)
+        {
+            AppendLog("[检查实例] 用户选择关闭实例，正在调用【安全停止】...", LogLevel.Info);
+            await RunStopWorkflowAsync(force: false);
         }
         else
         {
-            SetBadge("隧道未就绪", "#FEF3C7", "#92400E");
-            AppendLog("隧道已建立但远端 Web 服务暂未返回 200，请先点击【刷新状态】确认远端进程。", LogLevel.Warning);
+            AppendLog("[检查实例] 已取消操作。", LogLevel.Info);
         }
     }
 
@@ -1109,7 +1151,7 @@ public partial class MainWindow : Window
         StopButton.IsEnabled = !running;
         ForceStopButton.IsEnabled = !running;
         RefreshStatusButton.IsEnabled = !running;
-        ReconnectTunnelButton.IsEnabled = !running;
+        CheckInstancesButton.IsEnabled = !running;
         CancelButton.IsEnabled = running;
     }
 
@@ -1214,6 +1256,79 @@ public partial class MainWindow : Window
 
         btnPanel.Children.Add(reuseBtn);
         btnPanel.Children.Add(recreateBtn);
+        root.Children.Add(btnPanel);
+
+        dlg.Content = root;
+        dlg.ShowDialog();
+        return result;
+    }
+
+    private enum CheckInstancesAction { None, Restart, SafeStop }
+
+    private CheckInstancesAction ShowCheckInstancesActionDialog(int count, string descLines)
+    {
+        var result = CheckInstancesAction.None;
+        var dlg = new Window
+        {
+            Title = "检测到活跃云端实例",
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            ShowInTaskbar = false,
+            Topmost = true,
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 255, 255)),
+            FontFamily = FontFamily
+        };
+
+        var root = new StackPanel
+        {
+            Margin = new Thickness(20, 18, 20, 18),
+            MaxWidth = 500
+        };
+
+        root.Children.Add(new TextBlock
+        {
+            Text = $"检测到 Colab 服务端当前有 {count} 个活跃实例：\n{descLines}\n\n请选择要执行的操作：",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 13.5,
+            Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(17, 24, 39)),
+            Margin = new Thickness(0, 0, 0, 16)
+        });
+
+        var btnPanel = new StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Right
+        };
+
+        var restartBtn = new System.Windows.Controls.Button
+        {
+            Content = "重新启动",
+            MinWidth = 112,
+            Height = 34,
+            Margin = new Thickness(0, 0, 10, 0),
+            FontWeight = FontWeights.Bold,
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(37, 99, 235)),
+            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(29, 78, 216)),
+            Foreground = System.Windows.Media.Brushes.White
+        };
+        restartBtn.Click += (_, _) => { result = CheckInstancesAction.Restart; dlg.Close(); };
+
+        var stopBtn = new System.Windows.Controls.Button
+        {
+            Content = "关闭实例",
+            MinWidth = 112,
+            Height = 34,
+            FontWeight = FontWeights.Bold,
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(220, 38, 38)),
+            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(185, 28, 28)),
+            Foreground = System.Windows.Media.Brushes.White
+        };
+        stopBtn.Click += (_, _) => { result = CheckInstancesAction.SafeStop; dlg.Close(); };
+
+        btnPanel.Children.Add(restartBtn);
+        btnPanel.Children.Add(stopBtn);
         root.Children.Add(btnPanel);
 
         dlg.Content = root;

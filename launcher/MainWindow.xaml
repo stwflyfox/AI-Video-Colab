@@ -89,11 +89,11 @@
                     <CheckBox x:Name="AutoOpenChromeCheckBox" Content="启动后自动打开 Chrome" IsChecked="True" VerticalAlignment="Center" Margin="0,2,16,2"/>
                     <CheckBox x:Name="SkipWarmCacheCheckBox" Content="跳过模型预热" VerticalAlignment="Center" Margin="0,2,16,2"/>
                     <CheckBox x:Name="SkipModelsCheckBox" Content="跳过模型下载" VerticalAlignment="Center" Margin="0,2,16,2"/>
-                    <CheckBox x:Name="LanShareCheckBox" Content="开启局域网共享(需管理员)" VerticalAlignment="Center" Margin="0,2,18,2"/>
+                    <CheckBox x:Name="LanShareCheckBox" Content="开启局域网共享(需管理员)" IsChecked="True" VerticalAlignment="Center" Margin="0,2,18,2"/>
 
                     <Button x:Name="OpenWebButton" Content="打开网页" Click="OnOpenWebClick" Padding="10,4" FontSize="12" Margin="0,0,6,0"/>
                     <Button x:Name="RefreshStatusButton" Content="刷新状态" Click="OnRefreshStatusClick" Padding="10,4" FontSize="12" Margin="0,0,6,0"/>
-                    <Button x:Name="ReconnectTunnelButton" Content="重连隧道" Click="OnReconnectTunnelClick" Padding="10,4" FontSize="12" Margin="0,0,6,0"/>
+                    <Button x:Name="CheckInstancesButton" Content="检查实例" Click="OnCheckInstancesClick" Padding="10,4" FontSize="12" Margin="0,0,6,0"/>
                     <Button x:Name="ForceStopButton" Content="强制停止" Click="OnForceStopClick" Padding="10,4" FontSize="12" Foreground="#B91C1C" BorderBrush="#FCA5A5"/>
                 </WrapPanel>
             </StackPanel>
