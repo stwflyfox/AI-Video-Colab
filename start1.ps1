@@ -1,6 +1,6 @@
 ﻿param(
     [int]$Port = 17860,
-    [ValidateSet("Auto", "G4", "A100-HighMem", "A100-Std", "L4")][string]$Gpu = "Auto",
+    [ValidateSet("Auto", "HighTier", "LowTier", "G4", "A100-HighMem", "A100-Std", "L4")][string]$Gpu = "Auto",
     [int]$RetryIntervalSeconds = 10,
     [bool]$ConfirmBilling = $true,
     [bool]$AcceptH3License = $true,
@@ -12,7 +12,8 @@
     [switch]$NoTunnel,
     [switch]$NoLan,
     [switch]$NoBrowser,
-    [switch]$NoPopup
+    [switch]$NoPopup,
+    [string]$ReuseSession = ""
 )
 
 . "$PSScriptRoot\scripts\tela-common.ps1"
@@ -20,6 +21,12 @@
 Write-Host "=== Tela-H3-Studio + L4 + H3 一键启动与重建 (GPU策略: $Gpu, Port: $Port) ===" -ForegroundColor Cyan
 Ensure-WslDistroRunning
 Ensure-WslSshKey
+
+Write-Host "[0/5] 正在查询 Colab CU 余额..." -ForegroundColor Yellow
+$cuInit = Invoke-WslBash "$script:ColabBin usage" -AllowFailure
+if ($cuInit.ExitCode -eq 0 -and $cuInit.Output) {
+    Write-Host $cuInit.Output
+}
 
 # 1. Check active Tela sessions or allocate GPU in 10s retry loop
 $sessRes = Invoke-WslBash "$script:ColabBin sessions" -AllowFailure
@@ -33,13 +40,19 @@ $a100HmName = if ($hasA100Hm) { $Matches[1] } else { $null }
 $hasA100Std = $sessRes.Output -match '\btela-a100-std\b'
 $hasL4      = $sessRes.Output -match '\btela-l4\b'
 
-$targetSession = switch ($Gpu) {
-    "G4"           { if ($hasG4) { "tela-g4" } }
-    "A100-HighMem" { $a100HmName }
-    "A100-Std"     { if ($hasA100Std) { "tela-a100-std" } }
-    "L4"           { if ($hasL4) { "tela-l4" } }
-    default {
-        if ($hasG4) { "tela-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "tela-a100-std" } elseif ($hasL4) { "tela-l4" }
+$targetSession = if ($ReuseSession) {
+    $ReuseSession
+} else {
+    switch ($Gpu) {
+        "HighTier"     { if ($hasG4) { "tela-g4" } elseif ($a100HmName) { $a100HmName } }
+        "LowTier"      { if ($hasA100Std) { "tela-a100-std" } elseif ($hasL4) { "tela-l4" } }
+        "G4"           { if ($hasG4) { "tela-g4" } }
+        "A100-HighMem" { $a100HmName }
+        "A100-Std"     { if ($hasA100Std) { "tela-a100-std" } }
+        "L4"           { if ($hasL4) { "tela-l4" } }
+        default {
+            if ($hasG4) { "tela-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "tela-a100-std" } elseif ($hasL4) { "tela-l4" }
+        }
     }
 }
 
@@ -49,6 +62,18 @@ if (-not $targetSession) {
     }
 
     $candidates = switch ($Gpu) {
+        "HighTier" {
+            @(
+                @{ Session = "tela-g4";      Args = "--gpu G4";              Label = "G4" },
+                @{ Session = "tela-a100-hm"; Args = "--gpu A100 --high-mem"; Label = "A100高内存" }
+            )
+        }
+        "LowTier" {
+            @(
+                @{ Session = "tela-a100-std"; Args = "--gpu A100"; Label = "A100标准版" },
+                @{ Session = "tela-l4";       Args = "--gpu L4";   Label = "L4" }
+            )
+        }
         "G4"           { @(@{ Session = "tela-g4";       Args = "--gpu G4";              Label = "G4" }) }
         "A100-HighMem" { @(@{ Session = "tela-a100-hm";  Args = "--gpu A100 --high-mem"; Label = "A100高内存" }) }
         "A100-Std"     { @(@{ Session = "tela-a100-std"; Args = "--gpu A100";            Label = "A100标准版" }) }
@@ -63,12 +88,16 @@ if (-not $targetSession) {
         }
     }
 
+    $allowedNames = @($candidates | ForEach-Object { $_.Session })
+    if ($allowedNames -contains "tela-a100-hm") { $allowedNames += "tela-a100" }
+    $allowedPattern = '\b(' + (($allowedNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b'
+
     $attempt = 0
     $allocated = $false
     while (-not $allocated) {
         foreach ($cand in $candidates) {
             $chkSess = Invoke-WslBash "$script:ColabBin sessions" -AllowFailure
-            if ($chkSess.ExitCode -eq 0 -and $chkSess.Output -match '\b(tela-g4|tela-a100-hm|tela-a100|tela-a100-std|tela-l4)\b') {
+            if ($chkSess.ExitCode -eq 0 -and $chkSess.Output -match $allowedPattern) {
                 $targetSession = $Matches[1]
                 Set-TelaActiveSession $targetSession
                 Write-Host "[1/5] 检测到会话 $targetSession 已在服务端就绪，直接复用。" -ForegroundColor Green

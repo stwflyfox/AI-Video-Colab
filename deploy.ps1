@@ -5,7 +5,8 @@
     [bool]$AcceptH3License = $true,
     [switch]$IncludeOptionalModels,
     [switch]$SkipModels,
-    [switch]$SkipPlugins
+    [switch]$SkipPlugins,
+    [string]$ReuseSession = ""
 )
 
 . "$PSScriptRoot\scripts\common.ps1"
@@ -25,12 +26,16 @@ $hasA100Hm  = $sessRes.Output -match '\b(h3-a100-hm|h3-a100)\b'
 $a100HmName = if ($hasA100Hm) { $Matches[1] } else { $null }
 $hasA100Std = $sessRes.Output -match '\bh3-a100-std\b'
 
-$reusable = switch ($Gpu) {
-    "G4"           { if ($hasG4) { "h3-g4" } }
-    "A100-HighMem" { $a100HmName }
-    "A100-Std"     { if ($hasA100Std) { "h3-a100-std" } }
-    default {
-        if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "h3-a100-std" }
+$reusable = if ($ReuseSession) {
+    $ReuseSession
+} else {
+    switch ($Gpu) {
+        "G4"           { if ($hasG4) { "h3-g4" } }
+        "A100-HighMem" { $a100HmName }
+        "A100-Std"     { if ($hasA100Std) { "h3-a100-std" } }
+        default {
+            if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "h3-a100-std" }
+        }
     }
 }
 

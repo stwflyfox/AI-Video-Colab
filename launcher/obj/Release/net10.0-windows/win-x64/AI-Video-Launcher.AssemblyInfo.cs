@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("AI-Video-Colab")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+4372a6772640e50722488cb4388fd5a4d62000a4")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+1c45254487b6a26ab6c50c008ca6a3aebddd7f8e")]
 [assembly: System.Reflection.AssemblyProductAttribute("AI Video Colab 启动器")]
 [assembly: System.Reflection.AssemblyTitleAttribute("AI-Video-Launcher")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

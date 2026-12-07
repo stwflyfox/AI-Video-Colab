@@ -13,7 +13,8 @@
     [switch]$CacheRef2VA,
     [switch]$NoTunnel,
     [switch]$NoLan,
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [string]$ReuseSession = ""
 )
 
 . "$PSScriptRoot\scripts\common.ps1"
@@ -29,24 +30,35 @@ Write-Host "=== AI-Video-Colab 一键启动与重建 ===" -ForegroundColor Cyan
 Ensure-WslDistroRunning
 Ensure-WslSshKey
 
+Write-Host "[0/7] 正在查询 Colab CU 余额..." -ForegroundColor Yellow
+$cuInit = Invoke-WslBash "$script:ColabBin usage" -AllowFailure
+if ($cuInit.ExitCode -eq 0 -and $cuInit.Output) {
+    Write-Host $cuInit.Output
+}
+
 # 1. Check whether a managed session exists and already has Drive + ComfyUI ready
 $needDeploy = [bool]$ForceDeploy
 if (-not $needDeploy) {
-    $sessRes = Invoke-WslBash "$script:ColabBin sessions" -AllowFailure
-    if ($sessRes.ExitCode -ne 0) {
-        throw "Colab CLI 未授权或会话查询失败，请先在 WSL 中完成登录：`n$($sessRes.Output)"
-    }
-    $hasG4      = $sessRes.Output -match '\bh3-g4\b'
-    $hasA100Hm  = $sessRes.Output -match '\b(h3-a100-hm|h3-a100)\b'
-    $a100HmName = if ($hasA100Hm) { $Matches[1] } else { $null }
-    $hasA100Std = $sessRes.Output -match '\bh3-a100-std\b'
+    if ($ReuseSession) {
+        $detected = $ReuseSession
+        Write-Host "[1/7] 按确认沿用已有显卡会话 $detected" -ForegroundColor Green
+    } else {
+        $sessRes = Invoke-WslBash "$script:ColabBin sessions" -AllowFailure
+        if ($sessRes.ExitCode -ne 0) {
+            throw "Colab CLI 未授权或会话查询失败，请先在 WSL 中完成登录：`n$($sessRes.Output)"
+        }
+        $hasG4      = $sessRes.Output -match '\bh3-g4\b'
+        $hasA100Hm  = $sessRes.Output -match '\b(h3-a100-hm|h3-a100)\b'
+        $a100HmName = if ($hasA100Hm) { $Matches[1] } else { $null }
+        $hasA100Std = $sessRes.Output -match '\bh3-a100-std\b'
 
-    $detected = switch ($Gpu) {
-        "G4"           { if ($hasG4) { "h3-g4" } }
-        "A100-HighMem" { $a100HmName }
-        "A100-Std"     { if ($hasA100Std) { "h3-a100-std" } }
-        default {
-            if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "h3-a100-std" }
+        $detected = switch ($Gpu) {
+            "G4"           { if ($hasG4) { "h3-g4" } }
+            "A100-HighMem" { $a100HmName }
+            "A100-Std"     { if ($hasA100Std) { "h3-a100-std" } }
+            default {
+                if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "h3-a100-std" }
+            }
         }
     }
 
@@ -74,6 +86,7 @@ if ($needDeploy) {
     & "$PSScriptRoot\deploy.ps1" `
         -ConfirmBilling:$ConfirmBilling `
         -Gpu $Gpu `
+        -ReuseSession $ReuseSession `
         -RetryIntervalSeconds $RetryIntervalSeconds `
         -AcceptH3License:$AcceptH3License `
         -IncludeOptionalModels:$IncludeOptionalModels `

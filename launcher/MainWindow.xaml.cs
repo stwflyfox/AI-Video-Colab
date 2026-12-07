@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using AiVideoLauncher.Models;
 using AiVideoLauncher.Services;
 using Forms = System.Windows.Forms;
@@ -31,7 +32,9 @@ public partial class MainWindow : Window
     ];
 
     private readonly ProcessRunner _runner = new();
+    private readonly ProcessRunner _statusRunner = new();
     private readonly TunnelService _tunnel = new();
+    private readonly DispatcherTimer _statusRefreshTimer = new();
     private readonly List<Border> _stagePillBorders = new();
     private readonly List<TextBlock> _stagePillTexts = new();
     private readonly StringBuilder _logPlainBuffer = new();
@@ -39,7 +42,9 @@ public partial class MainWindow : Window
     private string? _workspaceRoot;
     private ModeProfile _currentProfile = ModeCatalog.TelaStudio;
     private CancellationTokenSource? _opCts;
+    private CancellationTokenSource? _statusCts;
     private bool _isWorkflowRunning;
+    private bool _isStatusRefreshing;
     private bool _isExitingConfirmed;
     private string? _lastDriveAuthUrl;
     private bool _hasAutoOpenedDriveAuthUrl;
@@ -60,6 +65,8 @@ public partial class MainWindow : Window
         _tunnel.TunnelExited += OnTunnelExited;
         _tunnel.TunnelReconnecting += OnTunnelReconnecting;
         _tunnel.TunnelReconnected += OnTunnelReconnected;
+        _statusRefreshTimer.Interval = TimeSpan.FromMinutes(10);
+        _statusRefreshTimer.Tick += OnStatusRefreshTimerTick;
         Loaded += OnMainWindowLoaded;
         Closing += OnMainWindowClosing;
     }
@@ -197,7 +204,7 @@ public partial class MainWindow : Window
         GpuComboBox.SelectedItem = profile.GpuOptions.FirstOrDefault(g => g.Value == profile.DefaultGpuValue) ?? profile.GpuOptions.FirstOrDefault();
         GpuComboBox.ToolTip = profile.Kind == LauncherModeKind.ComfyUI
             ? "Auto 顺序: G4 → A100高内存 → A100标准版"
-            : "Auto 顺序: G4 → A100高内存 → A100标准版 → L4";
+            : "高阶显卡: G4↔A100高内存 | 低阶显卡: A100标准版↔L4 | 全部显卡: G4→A100高内存→A100标准版→L4";
         PortTextBox.Text = profile.DefaultPort.ToString();
         UpdateUrlDisplay(profile.DefaultPort);
         RefreshSessionLabel();
@@ -284,6 +291,7 @@ public partial class MainWindow : Window
 
         _opCts = new CancellationTokenSource();
         var ct = _opCts.Token;
+        StopAutoRefreshTimer();
         SetRunningState(true);
         _lastDriveAuthUrl = null;
         _hasAutoOpenedDriveAuthUrl = false;
@@ -291,9 +299,86 @@ public partial class MainWindow : Window
         DriveAuthBanner.Visibility = Visibility.Collapsed;
         SetStage(1, "正在检查 WSL2 环境与会话...");
         SetBadge("启动中", "#DBEAFE", "#1E40AF");
+        var shouldStartAutoStatusRefresh = false;
 
         try
         {
+            // 0. Pre-flight check for any active GPU sessions on server
+            SetStage(1, "正在检查当前活跃的 Colab 显卡会话...");
+            var activeSessions = await SessionGuardService.GetActiveGpuSessionsAsync(ct);
+            string? reuseSessionArg = null;
+
+            if (activeSessions.Count > 0)
+            {
+                var descLines = string.Join("\n", activeSessions.Select(s =>
+                    $"• [{s.Name}] 显卡: {s.Hardware} ({s.Shape})"));
+                BringToForeground();
+                var choice = ShowExistingSessionDialog(descLines);
+
+                if (choice == ExistingSessionChoice.None)
+                {
+                    SetBadge("待命", "#E5E7EB", "#374151");
+                    SetStage(0, "用户取消启动。");
+                    AppendLog("检测到已有显卡会话，用户关闭了选择窗口。", LogLevel.Warning);
+                    return;
+                }
+
+                var sessionNames = activeSessions.Select(s => s.Name).ToList();
+                if (choice == ExistingSessionChoice.Reuse)
+                {
+                    var target = activeSessions.FirstOrDefault(s => !s.IsAnonymous) ?? activeSessions[0];
+                    string targetSessionName;
+                    if (target.IsAnonymous)
+                    {
+                        targetSessionName = await SessionGuardService.AdoptAnonymousSessionAsync(
+                            target,
+                            _currentProfile.Kind,
+                            msg => AppendLog(msg, LogLevel.Info),
+                            ct);
+                        sessionNames.Add(targetSessionName);
+                    }
+                    else
+                    {
+                        targetSessionName = target.Name;
+                    }
+
+                    AppendLog($"用户选择沿用已有云端实例 [{targetSessionName}] ({target.Hardware})，正在清理残留孤儿进程...", LogLevel.Info);
+                    await SessionGuardService.CleanupOrphanProcessesAsync(
+                        _workspaceRoot,
+                        sessionNames,
+                        msg => AppendLog(msg, LogLevel.Warning),
+                        ct);
+                    reuseSessionArg = targetSessionName;
+                    SessionPillText.Text = $"会话: {targetSessionName}";
+                }
+                else
+                {
+                    AppendLog("用户选择关闭已有云端实例并重新申请，正在清理残留进程与释放实例...", LogLevel.Info);
+                    await SessionGuardService.CleanupOrphanProcessesAsync(
+                        _workspaceRoot,
+                        sessionNames,
+                        msg => AppendLog(msg, LogLevel.Warning),
+                        ct);
+
+                    foreach (var s in activeSessions)
+                    {
+                        await SessionGuardService.StopSessionAsync(
+                            s,
+                            msg => AppendLog(msg, LogLevel.Info),
+                            ct);
+                    }
+                    AppendLog("已有云端实例已释放，准备按当前策略重新申请显卡...", LogLevel.Success);
+                }
+            }
+            else
+            {
+                await SessionGuardService.CleanupOrphanProcessesAsync(
+                    _workspaceRoot,
+                    Array.Empty<string>(),
+                    msg => AppendLog(msg, LogLevel.Warning),
+                    ct);
+            }
+
             // 1. Optional LAN sharing via elevated lan-share.ps1 before tunnel
             if (enableLan)
             {
@@ -309,6 +394,7 @@ public partial class MainWindow : Window
                 "-NoLan",
                 "-NoBrowser"
             };
+            if (!string.IsNullOrWhiteSpace(reuseSessionArg)) argList.Add($"-ReuseSession {reuseSessionArg}");
             if (skipWarm) argList.Add("-NoWarmCache");
             if (skipModels) argList.Add("-SkipModels");
             if (_currentProfile.SupportsNoPopup) argList.Add("-NoPopup");
@@ -363,6 +449,7 @@ public partial class MainWindow : Window
             {
                 OpenBrowserForUrl(baseUrl);
             }
+            shouldStartAutoStatusRefresh = true;
         }
         catch (OperationCanceledException)
         {
@@ -380,6 +467,13 @@ public partial class MainWindow : Window
             SetRunningState(false);
             _opCts?.Dispose();
             _opCts = null;
+
+            if (shouldStartAutoStatusRefresh)
+            {
+                _statusRefreshTimer.Start();
+                AppendLog("[自动状态] 部署已就绪，立即自动刷新一次完整状态，之后每 10 分钟自动刷新一次。", LogLevel.Info);
+                _ = RefreshStatusAsync(isAuto: true);
+            }
         }
     }
 
@@ -425,7 +519,7 @@ public partial class MainWindow : Window
     private async void OnForceStopClick(object sender, RoutedEventArgs e)
     {
         var confirm = System.Windows.MessageBox.Show(
-            "强制停止会跳过远端队列与 .part 同步检查直接释放当前会话，确认继续？",
+            "强制停止会跳过远端队列与 .part 同步检查，直接关闭 Colab 账号下全部活跃实例，确认继续？",
             "确认强制停止",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);
@@ -448,7 +542,7 @@ public partial class MainWindow : Window
             return false;
         }
 
-        AppendLog("[停机] 正在检查 WSL 服务状态并准备安全释放...", LogLevel.Info);
+        AppendLog("[停机] 正在检查 WSL 服务状态并准备释放全部云端实例...", LogLevel.Info);
         if (!await CheckWslHealthAsync())
         {
             return false;
@@ -459,38 +553,115 @@ public partial class MainWindow : Window
 
         _opCts = new CancellationTokenSource();
         var ct = _opCts.Token;
+        StopAutoRefreshTimer();
         SetRunningState(true);
         SetBadge("正在停止", "#FEF3C7", "#92400E");
+        var shouldRefreshStatus = false;
 
         try
         {
-            AppendLog($"正在断开本地 SSH 隧道并清理会话 {sessionName} 遗留连接...", LogLevel.Info);
+            AppendLog($"正在断开本地 SSH 隧道并扫描 Colab 全部活跃实例...", LogLevel.Info);
             await _tunnel.StopTunnelAndCleanWslAsync(sessionName);
 
-            var stopArgs = new List<string>();
-            if (force) stopArgs.Add("-Force");
-            if (_currentProfile.Kind == LauncherModeKind.TelaStudio) stopArgs.Add($"-Port {port}");
+            var allSessions = await SessionGuardService.GetAllActiveSessionsAsync(ct);
+            var namesToClean = allSessions
+                .Select(s => s.Name)
+                .Append(sessionName)
+                .Where(n => !string.IsNullOrWhiteSpace(n) && n != "?")
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
 
-            var argStr = string.Join(" ", stopArgs);
-            AppendLog($"正在执行安全停机脚本 {_currentProfile.StopScript} {argStr}...", LogLevel.Info);
-
-            var exitCode = await _runner.RunPowerShellScriptAsync(
+            await SessionGuardService.CleanupOrphanProcessesAsync(
                 _workspaceRoot,
-                _currentProfile.StopScript,
-                argStr,
-                HandleScriptLogLine,
+                namesToClean,
+                msg => AppendLog(msg, LogLevel.Warning),
                 ct);
 
-            if (exitCode == 0)
+            shouldRefreshStatus = true;
+
+            if (allSessions.Count == 0)
             {
-                SetStage(0, "已安全停止并释放云端 GPU。");
+                SetStage(0, "当前无活跃云端实例。");
                 SetBadge("已停止", "#E5E7EB", "#374151");
-                AppendLog($"会话 {sessionName} 已安全释放。", LogLevel.Success);
+                AppendLog("[停机汇总] 当前 Colab 服务端无任何活跃实例。本次关闭 0 个云端实例，当前服务端剩余活跃实例: 0 个。", LogLevel.Success);
                 return true;
             }
 
+            AppendLog($"[停机扫描] 共发现 {allSessions.Count} 个活跃 Colab 云端实例：", LogLevel.Info);
+            foreach (var s in allSessions)
+            {
+                AppendLog($"[停机扫描]   • [{s.Name}] | Endpoint={s.Endpoint} | 硬件={s.Hardware} ({s.Shape}, {s.Variant})", LogLevel.Info);
+            }
+
+            var failedCount = 0;
+            var hasTargetOnServer = allSessions.Any(s =>
+                !s.IsAnonymous && string.Equals(s.Name, sessionName, StringComparison.Ordinal));
+
+            if (!force && hasTargetOnServer)
+            {
+                var targetSess = allSessions.First(s =>
+                    !s.IsAnonymous && string.Equals(s.Name, sessionName, StringComparison.Ordinal));
+                var stopArgs = new List<string>();
+                if (_currentProfile.Kind == LauncherModeKind.TelaStudio) stopArgs.Add($"-Port {port}");
+                var argStr = string.Join(" ", stopArgs);
+                AppendLog($"[停机明细] 正在对当前模式会话 [{sessionName}] 执行安全停机脚本 {_currentProfile.StopScript} {argStr}...", LogLevel.Info);
+
+                var exitCode = await _runner.RunPowerShellScriptAsync(
+                    _workspaceRoot,
+                    _currentProfile.StopScript,
+                    argStr,
+                    HandleScriptLogLine,
+                    ct);
+
+                if (exitCode != 0)
+                {
+                    SetBadge("停止异常", "#FEE2E2", "#991B1B");
+                    AppendLog($"{_currentProfile.StopScript} 返回非零退出码 ({exitCode})，已中止本次安全停机，其余云端实例未强行关闭。", LogLevel.Error);
+                    return false;
+                }
+
+                AppendLog($"[停机明细] 已安全关闭当前模式会话: [{targetSess.Name}] | Endpoint={targetSess.Endpoint} | 硬件={targetSess.Hardware} ({targetSess.Shape})", LogLevel.Success);
+
+                var leftSessions = await SessionGuardService.GetAllActiveSessionsAsync(ct);
+                foreach (var s in leftSessions)
+                {
+                    var ok = await SessionGuardService.StopSessionAsync(
+                        s,
+                        msg => AppendLog(msg, msg.Contains("失败") ? LogLevel.Error : (msg.Contains("已关闭:") ? LogLevel.Success : LogLevel.Info)),
+                        ct);
+                    if (!ok) failedCount++;
+                }
+            }
+            else
+            {
+                foreach (var s in allSessions)
+                {
+                    var ok = await SessionGuardService.StopSessionAsync(
+                        s,
+                        msg => AppendLog(msg, msg.Contains("失败") ? LogLevel.Error : (msg.Contains("已关闭:") ? LogLevel.Success : LogLevel.Info)),
+                        ct);
+                    if (!ok) failedCount++;
+                }
+            }
+
+            var remaining = await SessionGuardService.GetAllActiveSessionsAsync(ct);
+            var closedCount = allSessions.Count(before =>
+                !remaining.Any(after => string.Equals(after.Endpoint, before.Endpoint, StringComparison.Ordinal)));
+
+            if (remaining.Count == 0 && failedCount == 0)
+            {
+                SetStage(0, "已关闭 Colab 上全部实例。");
+                SetBadge("已停止", "#E5E7EB", "#374151");
+                AppendLog($"[停机汇总] 本次关闭 {closedCount} 个云端实例，当前服务端剩余活跃实例: 0 个。", LogLevel.Success);
+                return true;
+            }
+
+            foreach (var rem in remaining)
+            {
+                AppendLog($"[停机汇总]   ⚠ 仍残留未关闭实例: [{rem.Name}] | Endpoint={rem.Endpoint} | 硬件={rem.Hardware} ({rem.Shape}, {rem.Variant})", LogLevel.Warning);
+            }
             SetBadge("停止异常", "#FEE2E2", "#991B1B");
-            AppendLog($"{_currentProfile.StopScript} 返回非零退出码 ({exitCode})，请查看日志。", LogLevel.Error);
+            AppendLog($"[停机汇总] 本次关闭 {closedCount} 个云端实例，关闭失败 {failedCount} 个，当前服务端剩余活跃实例: {remaining.Count} 个。", LogLevel.Warning);
             return false;
         }
         catch (OperationCanceledException)
@@ -509,6 +680,11 @@ public partial class MainWindow : Window
             SetRunningState(false);
             _opCts?.Dispose();
             _opCts = null;
+
+            if (shouldRefreshStatus && !_isExitingConfirmed)
+            {
+                _ = RefreshStatusAsync(isAuto: true);
+            }
         }
     }
 
@@ -535,9 +711,31 @@ public partial class MainWindow : Window
         });
     }
 
+    private void StopAutoRefreshTimer()
+    {
+        _statusRefreshTimer.Stop();
+        _statusCts?.Cancel();
+        _statusRunner.KillActiveProcess();
+    }
+
+    private async void OnStatusRefreshTimerTick(object? sender, EventArgs e)
+    {
+        if (_isWorkflowRunning || _isStatusRefreshing || !_tunnel.IsTunnelRunning)
+        {
+            return;
+        }
+        AppendLog("[定时状态] 10 分钟周期到达，自动刷新一次状态与 CU 余额...", LogLevel.Info);
+        await RefreshStatusAsync(isAuto: true);
+    }
+
     private async void OnRefreshStatusClick(object sender, RoutedEventArgs e)
     {
-        if (_isWorkflowRunning || string.IsNullOrWhiteSpace(_workspaceRoot))
+        await RefreshStatusAsync(isAuto: false);
+    }
+
+    private async Task RefreshStatusAsync(bool isAuto)
+    {
+        if (_isWorkflowRunning || _isStatusRefreshing || string.IsNullOrWhiteSpace(_workspaceRoot))
         {
             return;
         }
@@ -546,14 +744,20 @@ public partial class MainWindow : Window
             return;
         }
 
-        _opCts = new CancellationTokenSource();
-        SetRunningState(true);
+        _isStatusRefreshing = true;
+        RefreshStatusButton.IsEnabled = false;
+        _statusCts = new CancellationTokenSource();
         try
         {
             var args = _currentProfile.Kind == LauncherModeKind.TelaStudio ? $"-Port {GetConfiguredPort()}" : "";
-            AppendLog($"正在查询状态 ({_currentProfile.StatusScript})...", LogLevel.Info);
-            await _runner.RunPowerShellScriptAsync(_workspaceRoot, _currentProfile.StatusScript, args, HandleScriptLogLine, _opCts.Token);
+            var tag = isAuto ? "[自动状态]" : "[手动状态]";
+            AppendLog($"{tag} 正在查询状态 ({_currentProfile.StatusScript})...", LogLevel.Info);
+            await _statusRunner.RunPowerShellScriptAsync(_workspaceRoot, _currentProfile.StatusScript, args, HandleScriptLogLine, _statusCts.Token);
             RefreshSessionLabel();
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled during stop or exit
         }
         catch (Exception ex)
         {
@@ -561,9 +765,10 @@ public partial class MainWindow : Window
         }
         finally
         {
-            SetRunningState(false);
-            _opCts?.Dispose();
-            _opCts = null;
+            _isStatusRefreshing = false;
+            RefreshStatusButton.IsEnabled = !_isWorkflowRunning;
+            _statusCts?.Dispose();
+            _statusCts = null;
         }
     }
 
@@ -887,6 +1092,7 @@ public partial class MainWindow : Window
         {
             if (!_isWorkflowRunning)
             {
+                _statusRefreshTimer.Stop();
                 AppendLog($"SSH 隧道已断开 (exit={exitCode}, session={sessionName ?? "--"})。", LogLevel.Warning);
                 SetBadge("隧道已断开", "#FEF3C7", "#92400E");
             }
@@ -940,6 +1146,79 @@ public partial class MainWindow : Window
         StatusText.Text = text;
         StatusBadge.Background = (SolidColorBrush)new BrushConverter().ConvertFromString(bgHex)!;
         StatusText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString(fgHex)!;
+    }
+
+    private enum ExistingSessionChoice { None, Reuse, Recreate }
+
+    private ExistingSessionChoice ShowExistingSessionDialog(string descLines)
+    {
+        var result = ExistingSessionChoice.None;
+        var dlg = new Window
+        {
+            Title = "检测到已有显卡会话",
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            ShowInTaskbar = false,
+            Topmost = true,
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 255, 255)),
+            FontFamily = FontFamily
+        };
+
+        var root = new StackPanel
+        {
+            Margin = new Thickness(20, 18, 20, 18),
+            MaxWidth = 460
+        };
+
+        root.Children.Add(new TextBlock
+        {
+            Text = $"检测到 Colab 服务端当前已有运行中的显卡会话：\n{descLines}\n\n请选择处理方式：",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 13.5,
+            Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(17, 24, 39)),
+            Margin = new Thickness(0, 0, 0, 16)
+        });
+
+        var btnPanel = new StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Right
+        };
+
+        var reuseBtn = new System.Windows.Controls.Button
+        {
+            Content = "沿用已有显卡",
+            MinWidth = 118,
+            Height = 34,
+            Margin = new Thickness(0, 0, 10, 0),
+            FontWeight = FontWeights.Bold,
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(37, 99, 235)),
+            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(29, 78, 216)),
+            Foreground = System.Windows.Media.Brushes.White
+        };
+        reuseBtn.Click += (_, _) => { result = ExistingSessionChoice.Reuse; dlg.Close(); };
+
+        var recreateBtn = new System.Windows.Controls.Button
+        {
+            Content = "关闭后重新申请",
+            MinWidth = 128,
+            Height = 34,
+            FontWeight = FontWeights.Bold,
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(220, 38, 38)),
+            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(185, 28, 28)),
+            Foreground = System.Windows.Media.Brushes.White
+        };
+        recreateBtn.Click += (_, _) => { result = ExistingSessionChoice.Recreate; dlg.Close(); };
+
+        btnPanel.Children.Add(reuseBtn);
+        btnPanel.Children.Add(recreateBtn);
+        root.Children.Add(btnPanel);
+
+        dlg.Content = root;
+        dlg.ShowDialog();
+        return result;
     }
 
     private enum LogLevel { Info, Success, Warning, Error }
@@ -999,8 +1278,9 @@ public partial class MainWindow : Window
             _runner.KillActiveProcess();
             await Task.Delay(500);
         }
-        await RunStopWorkflowAsync(force: false);
         _isExitingConfirmed = true;
+        StopAutoRefreshTimer();
+        await RunStopWorkflowAsync(force: false);
         Close();
     }
 
@@ -1030,6 +1310,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        StopAutoRefreshTimer();
         _tunnel.Dispose();
         if (_trayIcon != null)
         {

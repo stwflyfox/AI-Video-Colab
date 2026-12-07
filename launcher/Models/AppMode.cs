@@ -38,7 +38,9 @@ public static class ModeCatalog
 
     private static readonly GpuOptionItem[] TelaGpuOptions =
     [
-        new("Auto", "Auto"),
+        new("HighTier", "高阶显卡"),
+        new("LowTier", "低阶显卡"),
+        new("Auto", "全部显卡"),
         new("G4", "G4"),
         new("A100-HighMem", "A100高内存"),
         new("A100-Std", "A100标准版"),
