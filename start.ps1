@@ -58,7 +58,7 @@ if (-not $needDeploy) {
             "A100-HighMem" { $a100HmName }
             "A100-Std"     { if ($hasA100Std) { "h3-a100-std" } }
             default {
-                if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "h3-a100-std" }
+                if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName }
             }
         }
     }

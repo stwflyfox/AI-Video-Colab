@@ -41,14 +41,14 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border Background="#F9FAFB" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,6,0">
-                        <TextBlock x:Name="SessionPillText" Text="会话: --" FontSize="12" Foreground="#1F2937"/>
+                    <Border Background="#F9FAFB" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,6,0" ToolTip="Colab 剩余额度与每小时消耗速率">
+                        <TextBlock x:Name="CuPillText" Text="额度: --" FontSize="12" Foreground="#1F2937"/>
                     </Border>
-                    <Border Background="#F9FAFB" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,6,0">
-                        <TextBlock x:Name="CuPillText" Text="CU: --" FontSize="12" Foreground="#1F2937"/>
+                    <Border Background="#F9FAFB" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,6,0" ToolTip="当前已分配的云端显卡型号">
+                        <TextBlock x:Name="SessionPillText" Text="显卡: --" FontSize="12" Foreground="#1F2937"/>
                     </Border>
-                    <Border Background="#F9FAFB" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,8,0">
-                        <TextBlock x:Name="VramPillText" Text="VRAM: --" FontSize="12" Foreground="#1F2937"/>
+                    <Border Background="#F9FAFB" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,8,0" ToolTip="云端 GPU 实时显存占用（已用 / 总显存）">
+                        <TextBlock x:Name="VramPillText" Text="显存: --" FontSize="12" Foreground="#1F2937"/>
                     </Border>
                     <Button x:Name="OpenTelaButton" Content="Tela :17860" Click="OnOpenTelaClick"
                             Background="#EFF6FF" BorderBrush="#BFDBFE" Foreground="#1D4ED8" FontWeight="SemiBold" FontSize="12" Padding="9,4" Margin="0,0,6,0"
@@ -67,38 +67,40 @@
         <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
             <StackPanel Orientation="Vertical">
                 <WrapPanel VerticalAlignment="Center" Margin="0,0,0,8">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,4">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,4">
                         <CheckBox x:Name="EnableTelaCheckBox" Content="Tela-H3-Studio" IsChecked="True" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"
                                   Checked="OnServiceSelectionChanged" Unchecked="OnServiceSelectionChanged"/>
-                        <TextBox x:Name="TelaPortTextBox" Width="58" Height="28" VerticalContentAlignment="Center" Text="17860" TextChanged="OnPortTextChanged"/>
+                        <TextBox x:Name="TelaPortTextBox" Width="56" Height="28" VerticalContentAlignment="Center" Text="17860" TextChanged="OnPortTextChanged"/>
                     </StackPanel>
 
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,4">
                         <CheckBox x:Name="EnableComfyCheckBox" Content="ComfyUI" IsChecked="True" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"
                                   Checked="OnServiceSelectionChanged" Unchecked="OnServiceSelectionChanged"/>
-                        <TextBox x:Name="ComfyPortTextBox" Width="58" Height="28" VerticalContentAlignment="Center" Text="8188" TextChanged="OnPortTextChanged"/>
+                        <TextBox x:Name="ComfyPortTextBox" Width="56" Height="28" VerticalContentAlignment="Center" Text="8188" TextChanged="OnPortTextChanged"/>
                     </StackPanel>
 
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,4">
-                        <TextBlock Text="GPU:" VerticalAlignment="Center" FontSize="13" Foreground="#374151" Margin="0,0,6,0"/>
-                        <ComboBox x:Name="GpuComboBox" Width="112" Height="30" VerticalContentAlignment="Center"
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,4">
+                        <TextBlock Text="显卡:" VerticalAlignment="Center" FontSize="13" Foreground="#374151" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="GpuComboBox" Width="108" Height="30" VerticalContentAlignment="Center"
                                   DisplayMemberPath="DisplayName"
                                   ToolTip="共用单实例时将按所选策略申请或复用同一张显卡"/>
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,4">
-                        <TextBlock Text="Chrome Profile:" VerticalAlignment="Center" FontSize="12.5" Foreground="#4B5563" Margin="0,0,6,0"/>
-                        <ComboBox x:Name="ChromeProfileComboBox" Width="185" Height="30" VerticalContentAlignment="Center"
+                        <TextBlock Text="Chrome账号:" VerticalAlignment="Center" FontSize="12.5" Foreground="#4B5563" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="ChromeProfileComboBox" Width="168" Height="30" VerticalContentAlignment="Center"
                                   DisplayMemberPath="DisplayName" SelectionChanged="OnChromeProfileSelectionChanged"
                                   ToolTip="自动读取本机 Chrome 配置文件（默认或具体账号）"/>
                     </StackPanel>
 
-                    <Button x:Name="StartButton" Content="一键启动" Click="OnStartClick"
-                            Background="#2563EB" BorderBrush="#1D4ED8" Foreground="#FFFFFF" FontWeight="Bold" MinWidth="88" Height="32" Margin="0,0,8,4"/>
-                    <Button x:Name="StopButton" Content="安全停止" Click="OnSafeStopClick"
-                            Background="#DC2626" BorderBrush="#B91C1C" Foreground="#FFFFFF" FontWeight="Bold" MinWidth="88" Height="32" Margin="0,0,8,4"/>
-                    <Button x:Name="CancelButton" Content="取消操作" Click="OnCancelOperationClick" IsEnabled="False"
-                            MinWidth="80" Height="32" Margin="0,0,0,4"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
+                        <Button x:Name="StartButton" Content="一键启动" Click="OnStartClick"
+                                Background="#2563EB" BorderBrush="#1D4ED8" Foreground="#FFFFFF" FontWeight="Bold" MinWidth="84" Height="32" Margin="0,0,8,0"/>
+                        <Button x:Name="StopButton" Content="安全停止" Click="OnSafeStopClick"
+                                Background="#DC2626" BorderBrush="#B91C1C" Foreground="#FFFFFF" FontWeight="Bold" MinWidth="84" Height="32" Margin="0,0,8,0"/>
+                        <Button x:Name="CancelButton" Content="取消操作" Click="OnCancelOperationClick" IsEnabled="False"
+                                MinWidth="80" Height="32"/>
+                    </StackPanel>
                 </WrapPanel>
 
                 <WrapPanel VerticalAlignment="Center">

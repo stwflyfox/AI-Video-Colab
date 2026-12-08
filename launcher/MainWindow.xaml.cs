@@ -42,6 +42,7 @@ public partial class MainWindow : Window
 
     private string? _workspaceRoot;
     private string? _activeSessionName;
+    private string? _activeGpuName;
     private DateTimeOffset? _gpuAllocatedUtc;
     private string? _uptimeSessionEndpoint;
     private CancellationTokenSource? _opCts;
@@ -182,6 +183,7 @@ public partial class MainWindow : Window
         }
 
         WorkspacePathText.Text = $"工作区: {_workspaceRoot}";
+        UpdateStartButtonEnabled();
         RefreshSessionLabel();
         InitializeChromeProfiles();
         AppendLog($"已加载工作区: {_workspaceRoot}", LogLevel.Success);
@@ -236,22 +238,37 @@ public partial class MainWindow : Window
         else if (useComfy)
         {
             options = ModeCatalog.ComfyUI.GpuOptions;
-            defaultVal = "HighTier";
-            tooltip = "高阶显卡: G4↔A100高内存 | 全部显卡: G4→A100高内存→A100标准版";
+            defaultVal = "Auto";
+            tooltip = "全部显卡: G4↔A100高内存";
         }
         else
         {
             options = ModeCatalog.TelaStudio.GpuOptions;
-            defaultVal = "G4";
+            defaultVal = "Auto";
             tooltip = "Tela 仅支持 sm_86+ (G4 / L4)，不支持 A100 (sm_80)；全部显卡按 G4↔L4 轮询";
         }
 
+        var optionsChanged = !ReferenceEquals(GpuComboBox.ItemsSource, options);
         GpuComboBox.ItemsSource = options;
-        GpuComboBox.SelectedItem = options.FirstOrDefault(g => g.Value == prevValue)
-            ?? options.FirstOrDefault(g => g.Value == defaultVal)
-            ?? options.FirstOrDefault();
+        GpuComboBox.SelectedItem = optionsChanged
+            ? (options.FirstOrDefault(g => g.Value == defaultVal) ?? options.FirstOrDefault())
+            : (options.FirstOrDefault(g => g.Value == prevValue)
+                ?? options.FirstOrDefault(g => g.Value == defaultVal)
+                ?? options.FirstOrDefault());
         GpuComboBox.ToolTip = tooltip;
         UpdateServiceButtons();
+        UpdateStartButtonEnabled();
+    }
+
+    private void UpdateStartButtonEnabled()
+    {
+        if (StartButton == null || EnableTelaCheckBox == null || EnableComfyCheckBox == null)
+        {
+            return;
+        }
+        var anyService = EnableTelaCheckBox.IsChecked == true || EnableComfyCheckBox.IsChecked == true;
+        var hasWorkspace = !IsLoaded || !string.IsNullOrWhiteSpace(_workspaceRoot);
+        StartButton.IsEnabled = !_isWorkflowRunning && hasWorkspace && anyService;
     }
 
     private void UpdateServiceButtons()
@@ -266,26 +283,58 @@ public partial class MainWindow : Window
         OpenComfyButton.Content = $"ComfyUI :{comfyPort}";
     }
 
-    private void RefreshSessionLabel(string? overrideSession = null)
+    private static string FormatGpuDisplayName(string? sessionOrHardware, string? shape = null)
+    {
+        if (string.IsNullOrWhiteSpace(sessionOrHardware))
+        {
+            return "--";
+        }
+        var s = sessionOrHardware.Trim();
+        if (shape != null)
+        {
+            var upper = s.ToUpperInvariant();
+            return upper switch
+            {
+                "G4" => "G4",
+                "L4" => "L4",
+                "A100" => shape.Contains("high", StringComparison.OrdinalIgnoreCase) ? "A100高内存" : "A100标准版",
+                _ => s
+            };
+        }
+
+        var lower = s.ToLowerInvariant();
+        if (lower.EndsWith("-g4", StringComparison.Ordinal)) return "G4";
+        if (lower.EndsWith("-l4", StringComparison.Ordinal)) return "L4";
+        if (lower.Contains("-a100-std", StringComparison.Ordinal)) return "A100标准版";
+        if (lower.Contains("-a100", StringComparison.Ordinal)) return "A100高内存";
+        return s;
+    }
+
+    private void RefreshSessionLabel(string? overrideSession = null, string? gpuDisplayName = null)
     {
         if (!string.IsNullOrWhiteSpace(overrideSession))
         {
             _activeSessionName = overrideSession;
-            SessionPillText.Text = $"会话: {overrideSession}";
-            return;
+            _activeGpuName = !string.IsNullOrWhiteSpace(gpuDisplayName)
+                ? gpuDisplayName
+                : FormatGpuDisplayName(overrideSession);
         }
-        if (string.IsNullOrWhiteSpace(_workspaceRoot))
+        else if (!string.IsNullOrWhiteSpace(gpuDisplayName))
         {
-            return;
+            _activeGpuName = gpuDisplayName;
         }
-        if (!string.IsNullOrWhiteSpace(_activeSessionName))
-        {
-            SessionPillText.Text = $"会话: {_activeSessionName}";
-            return;
-        }
-        var primaryProfile = EnableTelaCheckBox.IsChecked == true ? ModeCatalog.TelaStudio : ModeCatalog.ComfyUI;
-        var sess = SessionConfigReader.ReadActiveSession(_workspaceRoot, primaryProfile);
-        SessionPillText.Text = $"会话: {sess}";
+
+        var gpuText = !string.IsNullOrWhiteSpace(_activeGpuName)
+            ? _activeGpuName
+            : (!string.IsNullOrWhiteSpace(_activeSessionName) ? FormatGpuDisplayName(_activeSessionName) : "--");
+        SessionPillText.Text = $"显卡: {gpuText}";
+    }
+
+    private void ClearSessionLabel(string display = "--")
+    {
+        _activeSessionName = null;
+        _activeGpuName = null;
+        SessionPillText.Text = $"显卡: {display}";
     }
 
     private int GetTelaPort()
@@ -396,7 +445,7 @@ public partial class MainWindow : Window
         }
 
         UpdateServiceButtons();
-        var fallbackGpu = (useTela && useComfy) || !useComfy ? "G4" : "HighTier";
+        var fallbackGpu = (useTela && useComfy) ? "G4" : "Auto";
         var gpu = (GpuComboBox.SelectedItem as GpuOptionItem)?.Value ?? fallbackGpu;
         var skipWarm = SkipWarmCacheCheckBox.IsChecked == true;
         var skipModels = SkipModelsCheckBox.IsChecked == true;
@@ -418,6 +467,13 @@ public partial class MainWindow : Window
 
         try
         {
+            // 0. Ensure WSL Ubuntu-24.04 distro is running before querying Colab sessions
+            SetStage(1, "正在检查并启动 WSL2 Ubuntu-24.04...");
+            await WslHealthService.EnsureDistroRunningAsync(
+                "Ubuntu-24.04",
+                msg => AppendLog(msg, LogLevel.Info),
+                ct);
+
             // 如果此前有旧共享隧道运行（例如热追加第二个服务），先暂时撤回隧道释放 SSH 通道防止 429
             if (_tunnel.IsTunnelRunning)
             {
@@ -428,7 +484,7 @@ public partial class MainWindow : Window
                 }
             }
 
-            // 0. Pre-flight check for any active GPU sessions on server
+            // 1. Pre-flight check for any active GPU sessions on server
             SetStage(1, "正在检查当前活跃的 Colab 显卡会话...");
             var activeSessions = await SessionGuardService.GetActiveGpuSessionsAsync(ct);
             string? reuseSessionArg = null;
@@ -483,7 +539,7 @@ public partial class MainWindow : Window
                         msg => AppendLog(msg, LogLevel.Warning),
                         ct);
                     reuseSessionArg = targetSessionName;
-                    RefreshSessionLabel(targetSessionName);
+                    RefreshSessionLabel(targetSessionName, FormatGpuDisplayName(target.Hardware, target.Shape));
                     await SyncGpuUptimeFromServerAsync(target, ct);
                 }
                 else
@@ -503,11 +559,13 @@ public partial class MainWindow : Window
                             ct);
                     }
                     StopGpuUptimeClock();
+                    ClearSessionLabel("申请中...");
                     AppendLog("已有云端实例已释放，准备按当前策略重新申请显卡...", LogLevel.Success);
                 }
             }
             else
             {
+                ClearSessionLabel("申请中...");
                 await SessionGuardService.CleanupOrphanProcessesAsync(
                     _workspaceRoot,
                     Array.Empty<string>(),
@@ -566,7 +624,7 @@ public partial class MainWindow : Window
 
             if (useComfy)
             {
-                var comfyGpu = gpu is "HighTier" or "Auto" or "G4" or "A100-HighMem" or "A100-Std" ? gpu : "HighTier";
+                var comfyGpu = gpu is "Auto" or "HighTier" or "G4" or "A100-HighMem" ? gpu : "Auto";
                 var comfyArgs = new List<string>
                 {
                     $"-Port {comfyPort}",
@@ -668,18 +726,30 @@ public partial class MainWindow : Window
             }
             shouldStartAutoStatusRefresh = true;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            if (string.IsNullOrWhiteSpace(_activeSessionName))
+            {
+                ClearSessionLabel();
+            }
             SetBadge("已取消", "#E5E7EB", "#374151");
             AppendLog("用户已取消当前操作。", LogLevel.Warning);
         }
         catch (Exception ex)
         {
+            if (string.IsNullOrWhiteSpace(_activeSessionName))
+            {
+                ClearSessionLabel();
+            }
             SetBadge("异常", "#FEE2E2", "#991B1B");
             AppendLog($"启动流程发生异常: {ex.Message}", LogLevel.Error);
         }
         finally
         {
+            if (!shouldStartAutoStatusRefresh && string.IsNullOrWhiteSpace(_activeSessionName))
+            {
+                ClearSessionLabel();
+            }
             DriveAuthBanner.Visibility = Visibility.Collapsed;
             SetRunningState(false);
             _opCts?.Dispose();
@@ -779,6 +849,11 @@ public partial class MainWindow : Window
 
         try
         {
+            await WslHealthService.EnsureDistroRunningAsync(
+                "Ubuntu-24.04",
+                msg => AppendLog(msg, LogLevel.Info),
+                ct);
+
             AppendLog("正在断开本地共享 SSH 隧道并扫描 Colab 全部活跃实例...", LogLevel.Info);
             var knownNames = ReadKnownSessionNames();
             foreach (var kn in knownNames)
@@ -804,8 +879,9 @@ public partial class MainWindow : Window
 
             if (allSessions.Count == 0)
             {
-                _activeSessionName = null;
-                VramPillText.Text = "VRAM: --";
+                ClearSessionLabel();
+                StopGpuUptimeClock();
+                VramPillText.Text = "显存: --";
                 SetStage(0, "当前无活跃云端实例。");
                 SetBadge("已停止", "#E5E7EB", "#374151");
                 AppendLog("[停机汇总] 当前 Colab 服务端无任何活跃实例。本次关闭 0 个云端实例，当前服务端剩余活跃实例: 0 个。", LogLevel.Success);
@@ -853,9 +929,9 @@ public partial class MainWindow : Window
 
             if (remaining.Count == 0 && failedCount == 0)
             {
-                _activeSessionName = null;
+                ClearSessionLabel();
                 StopGpuUptimeClock();
-                VramPillText.Text = "VRAM: --";
+                VramPillText.Text = "显存: --";
                 SetStage(0, "已安全关闭 Colab 上全部实例。");
                 SetBadge("已停止", "#E5E7EB", "#374151");
                 AppendLog($"[停机汇总] 本次关闭 {closedCount} 个云端实例，当前服务端剩余活跃实例: 0 个。", LogLevel.Success);
@@ -870,7 +946,7 @@ public partial class MainWindow : Window
             AppendLog($"[停机汇总] 本次关闭 {closedCount} 个云端实例，关闭失败 {failedCount} 个，当前服务端剩余活跃实例: {remaining.Count} 个。", LogLevel.Warning);
             return false;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             AppendLog("停止操作已取消。", LogLevel.Warning);
             return false;
@@ -969,25 +1045,22 @@ public partial class MainWindow : Window
             }
 
             var sessions = await SessionGuardService.GetAllActiveSessionsAsync(ct);
-            var primary = sessions.FirstOrDefault(s => !s.IsAnonymous)?.Name
-                ?? _tunnel.ActiveSession
-                ?? _activeSessionName;
-            if (!string.IsNullOrWhiteSpace(primary))
-            {
-                RefreshSessionLabel(primary);
-            }
-            else if (sessions.Count == 0)
-            {
-                VramPillText.Text = "VRAM: --";
-            }
-
+            string? primary = null;
             if (sessions.Count == 0)
             {
+                ClearSessionLabel();
                 StopGpuUptimeClock();
+                VramPillText.Text = "显存: --";
             }
             else
             {
                 var gpuSess = sessions.FirstOrDefault(s => string.Equals(s.Variant, "GPU", StringComparison.OrdinalIgnoreCase)) ?? sessions[0];
+                var gpuLabel = FormatGpuDisplayName(gpuSess.Hardware, gpuSess.Shape);
+                primary = sessions.FirstOrDefault(s => !s.IsAnonymous)?.Name
+                    ?? _tunnel.ActiveSession
+                    ?? _activeSessionName;
+                RefreshSessionLabel(primary, gpuLabel);
+
                 await SyncGpuUptimeFromServerAsync(gpuSess, ct);
             }
 
@@ -1065,14 +1138,16 @@ public partial class MainWindow : Window
         var balMatch = Regex.Match(line, @"Current balance:\s*([0-9.]+)\s*compute units", RegexOptions.IgnoreCase);
         if (balMatch.Success)
         {
-            CuPillText.Text = $"CU: {balMatch.Groups[1].Value}";
+            CuPillText.Text = $"额度: {balMatch.Groups[1].Value}";
         }
 
-        var rateMatch = Regex.Match(line, @"Usage rate:\s*([0-9.]+/hr)", RegexOptions.IgnoreCase);
-        if (rateMatch.Success && CuPillText.Text.StartsWith("CU:", StringComparison.Ordinal))
+        var rateMatch = Regex.Match(line, @"Usage rate:\s*([0-9.]+)\s*/hr", RegexOptions.IgnoreCase);
+        if (rateMatch.Success)
         {
-            var baseCu = CuPillText.Text.Split('|')[0].Trim();
-            CuPillText.Text = $"{baseCu} | {rateMatch.Groups[1].Value}";
+            var baseVal = CuPillText.Text.StartsWith("额度:", StringComparison.Ordinal)
+                ? CuPillText.Text.Split('|')[0].Trim()
+                : "额度: --";
+            CuPillText.Text = $"{baseVal} | {rateMatch.Groups[1].Value}/小时";
         }
     }
 
@@ -1093,7 +1168,7 @@ public partial class MainWindow : Window
                 {
                     var usedGiB = Math.Max(0, total - free) / (1024d * 1024d * 1024d);
                     var totalGiB = total / (1024d * 1024d * 1024d);
-                    VramPillText.Text = $"VRAM: {usedGiB:F1}/{totalGiB:F0}G";
+                    VramPillText.Text = $"显存: {usedGiB:F1}/{totalGiB:F0}G";
                     AppendLog($"[本地隧道探测] ComfyUI (:{comfyPort}) 运行正常 | {name} | VRAM {usedGiB:F1}/{totalGiB:F1} GiB", LogLevel.Success);
                     return;
                 }
@@ -1114,7 +1189,7 @@ public partial class MainWindow : Window
         {
             var usedGiB = usedMiB / 1024d;
             var totalGiB = totalMiB / 1024d;
-            VramPillText.Text = $"VRAM: {usedGiB:F1}/{totalGiB:F0}G";
+            VramPillText.Text = $"显存: {usedGiB:F1}/{totalGiB:F0}G";
         }
         AppendLog($"[远端 GPU] {line}", LogLevel.Success);
         return true;
@@ -1135,8 +1210,12 @@ public partial class MainWindow : Window
         CheckInstancesButton.IsEnabled = false;
         try
         {
-            AppendLog("[检查实例] 正在查询 Colab 服务端活跃实例...", LogLevel.Info);
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            AppendLog("[检查实例] 正在确认 WSL 与查询 Colab 服务端活跃实例...", LogLevel.Info);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+            await WslHealthService.EnsureDistroRunningAsync(
+                "Ubuntu-24.04",
+                msg => AppendLog(msg, LogLevel.Info),
+                cts.Token);
             sessions = await SessionGuardService.GetAllActiveSessionsAsync(cts.Token);
         }
         catch (Exception ex)
@@ -1445,28 +1524,21 @@ public partial class MainWindow : Window
                 }
             }
 
-            var balMatch = Regex.Match(line, @"Current balance:\s*([0-9.]+)\s*compute units", RegexOptions.IgnoreCase);
-            if (balMatch.Success)
-            {
-                CuPillText.Text = $"CU: {balMatch.Groups[1].Value}";
-            }
-
-            var rateMatch = Regex.Match(line, @"Usage rate:\s*([0-9.]+/hr)", RegexOptions.IgnoreCase);
-            if (rateMatch.Success && CuPillText.Text.StartsWith("CU:", StringComparison.Ordinal))
-            {
-                var baseCu = CuPillText.Text.Split('|')[0].Trim();
-                CuPillText.Text = $"{baseCu} | {rateMatch.Groups[1].Value}";
-            }
+            ApplyStatusLineMetrics(line);
 
             var sessMatch = Regex.Match(line, @"(?:复用已有.*会话|成功申请.*实例\s*\(|检测到会话)\s*(h3-g4|h3-a100-hm|h3-a100-std|h3-a100|h3-l4|tela-g4|tela-a100-hm|tela-a100-std|tela-a100|tela-l4)");
             if (sessMatch.Success)
             {
-                SessionPillText.Text = $"会话: {sessMatch.Groups[1].Value}";
+                RefreshSessionLabel(sessMatch.Groups[1].Value);
             }
 
             // Stage progression heuristics
             if (line.Contains("第 ", StringComparison.Ordinal) && line.Contains("次尝试申请", StringComparison.Ordinal))
             {
+                if (string.IsNullOrWhiteSpace(_activeGpuName))
+                {
+                    SessionPillText.Text = "显卡: 申请中...";
+                }
                 SetStage(2, "正在轮询申请 Colab GPU 实例...");
                 SetBadge("抢卡中", "#DBEAFE", "#1E40AF");
             }
@@ -1549,7 +1621,7 @@ public partial class MainWindow : Window
         TelaPortTextBox.IsEnabled = !running;
         ComfyPortTextBox.IsEnabled = !running;
         GpuComboBox.IsEnabled = !running;
-        StartButton.IsEnabled = !running;
+        UpdateStartButtonEnabled();
         StopButton.IsEnabled = !running;
         ForceStopButton.IsEnabled = !running;
         RefreshStatusButton.IsEnabled = !running;

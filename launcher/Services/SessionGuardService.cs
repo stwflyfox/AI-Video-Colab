@@ -31,7 +31,7 @@ public static class SessionGuardService
     public static async Task<List<ActiveColabSession>> GetAllActiveSessionsAsync(CancellationToken ct)
     {
         var result = new List<ActiveColabSession>();
-        var output = await RunWslScriptAsync($"{WslEnvPrefix}\ncolab sessions\n", TimeSpan.FromSeconds(25), ct);
+        var output = await RunWslScriptAsync($"{WslEnvPrefix}\ncolab sessions\n", TimeSpan.FromSeconds(60), ct);
 
         foreach (var rawLine in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
@@ -202,7 +202,7 @@ public static class SessionGuardService
         var bashScript =
             $"{WslEnvPrefix}\n" +
             $"echo {pyB64} | base64 -d > /tmp/ai_video_adopt.py\n" +
-            $"/root/.local/share/uv/tools/google-colab-cli/bin/python /tmp/ai_video_adopt.py '{session.Endpoint}' '{adoptedName}' '{hwUpper}' '{shapeEnumName}'\n" +
+            $"\"$HOME/.local/share/uv/tools/google-colab-cli/bin/python\" /tmp/ai_video_adopt.py '{session.Endpoint}' '{adoptedName}' '{hwUpper}' '{shapeEnumName}'\n" +
             "rc=$?\n" +
             "rm -f /tmp/ai_video_adopt.py\n" +
             "exit $rc\n";
@@ -479,18 +479,25 @@ public static class SessionGuardService
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
         });
 
-        var outTask = proc.StandardOutput.ReadToEndAsync(tCts.Token);
-        var errTask = proc.StandardError.ReadToEndAsync(tCts.Token);
-        await proc.WaitForExitAsync(tCts.Token);
-        var stdout = await outTask;
-        var stderr = await errTask;
-
-        if (proc.ExitCode != 0)
+        try
         {
-            var errMsg = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
-            throw new InvalidOperationException($"WSL 命令退出码 {proc.ExitCode}: {errMsg.Trim()}");
-        }
+            var outTask = proc.StandardOutput.ReadToEndAsync(tCts.Token);
+            var errTask = proc.StandardError.ReadToEndAsync(tCts.Token);
+            await proc.WaitForExitAsync(tCts.Token);
+            var stdout = await outTask;
+            var stderr = await errTask;
 
-        return stdout;
+            if (proc.ExitCode != 0)
+            {
+                var errMsg = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
+                throw new InvalidOperationException($"WSL 命令退出码 {proc.ExitCode}: {errMsg.Trim()}");
+            }
+
+            return stdout;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && tCts.IsCancellationRequested)
+        {
+            throw new TimeoutException($"WSL 脚本执行超时（>{timeout.TotalSeconds:0} 秒）。");
+        }
     }
 }

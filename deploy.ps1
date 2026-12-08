@@ -35,7 +35,7 @@ $reusable = if ($ReuseSession) {
         "A100-HighMem" { $a100HmName }
         "A100-Std"     { if ($hasA100Std) { "h3-a100-std" } }
         default {
-            if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "h3-a100-std" }
+            if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName }
         }
     }
 }
@@ -62,8 +62,7 @@ if ($reusable) {
         default {
             @(
                 @{ Session = "h3-g4";       Args = "--gpu G4";              Label = "G4" },
-                @{ Session = "h3-a100-hm";  Args = "--gpu A100 --high-mem"; Label = "A100高内存" },
-                @{ Session = "h3-a100-std"; Args = "--gpu A100";            Label = "A100标准版" }
+                @{ Session = "h3-a100-hm";  Args = "--gpu A100 --high-mem"; Label = "A100高内存" }
             )
         }
     }

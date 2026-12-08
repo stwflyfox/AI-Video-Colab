@@ -32,17 +32,15 @@ public static class ModeCatalog
 {
     private static readonly GpuOptionItem[] ComfyGpuOptions =
     [
-        new("HighTier", "高阶显卡"),
         new("Auto", "全部显卡"),
         new("G4", "G4"),
-        new("A100-HighMem", "A100高内存"),
-        new("A100-Std", "A100标准版")
+        new("A100-HighMem", "A100")
     ];
 
     private static readonly GpuOptionItem[] TelaGpuOptions =
     [
-        new("G4", "G4"),
         new("Auto", "全部显卡"),
+        new("G4", "G4"),
         new("L4", "L4")
     ];
 
@@ -59,7 +57,7 @@ public static class ModeCatalog
         StatusScript: "status.ps1",
         DefaultPort: 8188,
         GpuOptions: ComfyGpuOptions,
-        DefaultGpuValue: "HighTier",
+        DefaultGpuValue: "Auto",
         SessionConfigRelativePath: Path.Combine("configs", "project.json"),
         DefaultSessionName: "h3-a100",
         HealthPath: "/system_stats",
@@ -74,7 +72,7 @@ public static class ModeCatalog
         StatusScript: "status1.ps1",
         DefaultPort: 17860,
         GpuOptions: TelaGpuOptions,
-        DefaultGpuValue: "G4",
+        DefaultGpuValue: "Auto",
         SessionConfigRelativePath: Path.Combine("configs", "tela-session.json"),
         DefaultSessionName: "tela-l4",
         HealthPath: "/",

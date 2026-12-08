@@ -1,3 +1,8 @@
+D:\Workspace\AI-Video-Colab\launcher\bin\Release\net10.0-windows\AI-Video-Launcher.exe
+D:\Workspace\AI-Video-Colab\launcher\bin\Release\net10.0-windows\AI-Video-Launcher.deps.json
+D:\Workspace\AI-Video-Colab\launcher\bin\Release\net10.0-windows\AI-Video-Launcher.runtimeconfig.json
+D:\Workspace\AI-Video-Colab\launcher\bin\Release\net10.0-windows\AI-Video-Launcher.dll
+D:\Workspace\AI-Video-Colab\launcher\bin\Release\net10.0-windows\AI-Video-Launcher.pdb
 D:\Workspace\AI-Video-Colab\launcher\obj\Release\net10.0-windows\MainWindow.baml
 D:\Workspace\AI-Video-Colab\launcher\obj\Release\net10.0-windows\App.baml
 D:\Workspace\AI-Video-Colab\launcher\obj\Release\net10.0-windows\MainWindow.g.cs
@@ -9,11 +14,6 @@ D:\Workspace\AI-Video-Colab\launcher\obj\Release\net10.0-windows\AI-Video-Launch
 D:\Workspace\AI-Video-Colab\launcher\obj\Release\net10.0-windows\AI-Video-Launcher.AssemblyInfo.cs
 D:\Workspace\AI-Video-Colab\launcher\obj\Release\net10.0-windows\AI-Video-Launcher.csproj.CoreCompileInputs.cache
 D:\Workspace\AI-Video-Colab\launcher\obj\Release\net10.0-windows\AI-Video-Launcher.sourcelink.json
-D:\Workspace\AI-Video-Colab\launcher\bin\Release\net10.0-windows\AI-Video-Launcher.exe
-D:\Workspace\AI-Video-Colab\launcher\bin\Release\net10.0-windows\AI-Video-Launcher.deps.json
-D:\Workspace\AI-Video-Colab\launcher\bin\Release\net10.0-windows\AI-Video-Launcher.runtimeconfig.json
-D:\Workspace\AI-Video-Colab\launcher\bin\Release\net10.0-windows\AI-Video-Launcher.dll
-D:\Workspace\AI-Video-Colab\launcher\bin\Release\net10.0-windows\AI-Video-Launcher.pdb
 D:\Workspace\AI-Video-Colab\launcher\obj\Release\net10.0-windows\AI-Video-Launcher.dll
 D:\Workspace\AI-Video-Colab\launcher\obj\Release\net10.0-windows\refint\AI-Video-Launcher.dll
 D:\Workspace\AI-Video-Colab\launcher\obj\Release\net10.0-windows\AI-Video-Launcher.pdb

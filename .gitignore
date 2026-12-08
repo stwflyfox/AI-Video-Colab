@@ -1,1 +1,5 @@
 configs/launcher-settings.json
+launcher/bin/
+launcher/obj/
+launcher/publish/
+
