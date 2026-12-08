@@ -11,6 +11,8 @@ public enum LauncherModeKind
 
 public sealed record GpuOptionItem(string Value, string DisplayName);
 
+public sealed record PortForwardSpec(LauncherModeKind Kind, string DisplayName, int Port, string HealthPath);
+
 public sealed record ModeProfile(
     LauncherModeKind Kind,
     string DisplayName,
@@ -30,7 +32,8 @@ public static class ModeCatalog
 {
     private static readonly GpuOptionItem[] ComfyGpuOptions =
     [
-        new("Auto", "Auto"),
+        new("HighTier", "高阶显卡"),
+        new("Auto", "全部显卡"),
         new("G4", "G4"),
         new("A100-HighMem", "A100高内存"),
         new("A100-Std", "A100标准版")
@@ -38,13 +41,14 @@ public static class ModeCatalog
 
     private static readonly GpuOptionItem[] TelaGpuOptions =
     [
-        new("HighTier", "高阶显卡"),
-        new("LowTier", "低阶显卡"),
-        new("Auto", "全部显卡"),
         new("G4", "G4"),
-        new("A100-HighMem", "A100高内存"),
-        new("A100-Std", "A100标准版"),
+        new("Auto", "全部显卡"),
         new("L4", "L4")
+    ];
+
+    public static readonly GpuOptionItem[] DualGpuOptions =
+    [
+        new("G4", "G4")
     ];
 
     public static readonly ModeProfile ComfyUI = new(
@@ -55,7 +59,7 @@ public static class ModeCatalog
         StatusScript: "status.ps1",
         DefaultPort: 8188,
         GpuOptions: ComfyGpuOptions,
-        DefaultGpuValue: "Auto",
+        DefaultGpuValue: "HighTier",
         SessionConfigRelativePath: Path.Combine("configs", "project.json"),
         DefaultSessionName: "h3-a100",
         HealthPath: "/system_stats",
@@ -70,7 +74,7 @@ public static class ModeCatalog
         StatusScript: "status1.ps1",
         DefaultPort: 17860,
         GpuOptions: TelaGpuOptions,
-        DefaultGpuValue: "Auto",
+        DefaultGpuValue: "G4",
         SessionConfigRelativePath: Path.Combine("configs", "tela-session.json"),
         DefaultSessionName: "tela-l4",
         HealthPath: "/",

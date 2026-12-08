@@ -45,7 +45,7 @@ if cache_ref2va:
     core_rel_paths.append("diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors")
 
 def verify_safetensors(path, expected_size):
-    if not os.path.isfile(path):
+    if not os.path.isfile(path) or os.path.islink(path):
         return False
     if os.path.getsize(path) != expected_size:
         return False

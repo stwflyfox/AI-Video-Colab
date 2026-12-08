@@ -1,7 +1,7 @@
 ﻿param(
     [string]$Project = "",
     [int]$Port = 8188,
-    [ValidateSet("Auto", "G4", "A100-HighMem", "A100-Std")][string]$Gpu = "Auto",
+    [ValidateSet("Auto", "HighTier", "G4", "A100-HighMem", "A100-Std")][string]$Gpu = "Auto",
     [int]$RetryIntervalSeconds = 10,
     [bool]$ConfirmBilling = $true,
     [bool]$AcceptH3License = $true,
@@ -53,6 +53,7 @@ if (-not $needDeploy) {
         $hasA100Std = $sessRes.Output -match '\bh3-a100-std\b'
 
         $detected = switch ($Gpu) {
+            "HighTier"     { if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName } }
             "G4"           { if ($hasG4) { "h3-g4" } }
             "A100-HighMem" { $a100HmName }
             "A100-Std"     { if ($hasA100Std) { "h3-a100-std" } }
@@ -78,6 +79,10 @@ if (-not $needDeploy) {
             $needDeploy = $true
         } else {
             Write-Host "复用已有就绪实例 $detected，跳过重装步骤。" -ForegroundColor Green
+            $cuAfter = Invoke-WslBash "$script:ColabBin usage" -AllowFailure
+            if ($cuAfter.ExitCode -eq 0 -and $cuAfter.Output) {
+                Write-Host $cuAfter.Output
+            }
         }
     }
 }

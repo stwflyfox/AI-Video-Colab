@@ -1,17 +1,17 @@
 using System.Diagnostics;
 using System.Net.Http;
 using System.Text;
+using AiVideoLauncher.Models;
 
 namespace AiVideoLauncher.Services;
 
 public sealed class TunnelService : IDisposable
 {
     private readonly object _sync = new();
-    private readonly HttpClient _http = new(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(2) };
+    private readonly HttpClient _http = new(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(3) };
     private Process? _tunnelProc;
     private string? _activeSession;
-    private int _activePort;
-    private string _healthPath = "/";
+    private IReadOnlyList<PortForwardSpec> _activeForwards = Array.Empty<PortForwardSpec>();
     private Action<string, bool>? _onLog;
     private CancellationTokenSource? _reconnectCts;
     private bool _userStopped;
@@ -20,6 +20,28 @@ public sealed class TunnelService : IDisposable
     private DateTime _lastConnectedUtc;
 
     public bool EnableAutoReconnect { get; set; } = true;
+
+    public string? ActiveSession
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _activeSession;
+            }
+        }
+    }
+
+    public IReadOnlyList<PortForwardSpec> ActiveForwards
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _activeForwards;
+            }
+        }
+    }
 
     public bool IsTunnelRunning
     {
@@ -36,10 +58,16 @@ public sealed class TunnelService : IDisposable
     public event Action<int, string>? TunnelReconnecting;
     public event Action<string>? TunnelReconnected;
 
-    public void StartTunnel(string sessionName, int port, Action<string, bool> onLog, string healthPath = "/")
+    public void StartTunnel(string sessionName, IReadOnlyList<PortForwardSpec> forwards, Action<string, bool> onLog)
     {
+        if (forwards == null || forwards.Count == 0)
+        {
+            throw new ArgumentException("至少需要指定一个端口转发规则。", nameof(forwards));
+        }
+
         StopLocalProcessOnly();
 
+        var forwardSnapshot = forwards.ToArray();
         int gen;
         CancellationTokenSource reconCts;
         lock (_sync)
@@ -48,8 +76,7 @@ public sealed class TunnelService : IDisposable
             _generation++;
             gen = _generation;
             _activeSession = sessionName;
-            _activePort = port;
-            _healthPath = string.IsNullOrWhiteSpace(healthPath) ? "/" : healthPath;
+            _activeForwards = forwardSnapshot;
             _onLog = onLog;
             _reconnectAttempt = 0;
             _lastConnectedUtc = DateTime.UtcNow;
@@ -59,17 +86,22 @@ public sealed class TunnelService : IDisposable
             reconCts = _reconnectCts;
         }
 
-        SpawnTunnelProcess(sessionName, port, gen, onLog, reconCts.Token);
+        SpawnTunnelProcess(sessionName, forwardSnapshot, gen, onLog, reconCts.Token);
     }
 
-    private void SpawnTunnelProcess(string sessionName, int port, int gen, Action<string, bool> onLog, CancellationToken reconCt)
+    private void SpawnTunnelProcess(string sessionName, IReadOnlyList<PortForwardSpec> forwards, int gen, Action<string, bool> onLog, CancellationToken reconCt)
     {
+        var forwardArgs = string.Join(" ", forwards
+            .Select(f => f.Port)
+            .Distinct()
+            .Select(p => $"-L 127.0.0.1:{p}:127.0.0.1:{p}"));
+
         var script =
             "export PATH=\"$HOME/.local/bin:$PATH\" " +
             "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt " +
             "PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring " +
             "BROWSER=\"$HOME/.local/bin/open-chrome-wsl\"\n" +
-            $"exec ssh -N -L 127.0.0.1:{port}:127.0.0.1:{port} " +
+            $"exec ssh -N {forwardArgs} " +
             $"-o \"ProxyCommand=$HOME/.local/bin/colab ssh --proxy-mode -s {sessionName}\" " +
             "-o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes " +
             "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@colab\n";
@@ -124,7 +156,7 @@ public sealed class TunnelService : IDisposable
 
             if (shouldReconnect)
             {
-                _ = Task.Run(() => AutoReconnectAsync(sessionName, port, gen, _reconnectAttempt, reconCt));
+                _ = Task.Run(() => AutoReconnectAsync(sessionName, forwards, gen, _reconnectAttempt, reconCt));
             }
             else
             {
@@ -153,7 +185,7 @@ public sealed class TunnelService : IDisposable
         }
     }
 
-    private async Task AutoReconnectAsync(string sessionName, int port, int expectedGen, int attempt, CancellationToken ct)
+    private async Task AutoReconnectAsync(string sessionName, IReadOnlyList<PortForwardSpec> forwards, int expectedGen, int attempt, CancellationToken ct)
     {
         try
         {
@@ -164,7 +196,6 @@ public sealed class TunnelService : IDisposable
             await CleanupWslTunnelProcessesAsync(sessionName);
 
             Action<string, bool>? onLog;
-            string healthPath;
             lock (_sync)
             {
                 if (_userStopped || expectedGen != _generation || ct.IsCancellationRequested)
@@ -172,14 +203,15 @@ public sealed class TunnelService : IDisposable
                     return;
                 }
                 onLog = _onLog;
-                healthPath = _healthPath;
             }
 
             if (onLog == null) return;
-            SpawnTunnelProcess(sessionName, port, expectedGen, onLog, ct);
+            SpawnTunnelProcess(sessionName, forwards, expectedGen, onLog, ct);
 
-            var ready = await WaitForHttpReadyAsync($"http://127.0.0.1:{port}{healthPath}", TimeSpan.FromSeconds(45), ct);
-            if (ready && !ct.IsCancellationRequested)
+            var probes = forwards.Select(f =>
+                WaitForHttpReadyAsync($"http://127.0.0.1:{f.Port}{f.HealthPath}", TimeSpan.FromSeconds(45), ct));
+            var results = await Task.WhenAll(probes);
+            if (results.Any(ok => ok) && !ct.IsCancellationRequested)
             {
                 lock (_sync)
                 {
@@ -198,6 +230,51 @@ public sealed class TunnelService : IDisposable
         catch (Exception ex)
         {
             _onLog?.Invoke($"[隧道] 自动重连异常: {ex.Message}", true);
+        }
+    }
+
+    public async Task<(bool Ok, string? Body)> ProbeHttpBodyAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await _http.GetAsync(url, ct);
+            if ((int)resp.StatusCode is >= 200 and < 400)
+            {
+                var body = await resp.Content.ReadAsStringAsync(ct);
+                return (true, body);
+            }
+            return (false, null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return (false, null);
+        }
+    }
+
+    public async Task<(bool Ok, string Error)> PostJsonAsync(string url, string jsonPayload, CancellationToken ct)
+    {
+        try
+        {
+            using var content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
+            using var resp = await _http.PostAsync(url, content, ct);
+            if ((int)resp.StatusCode is >= 200 and < 400)
+            {
+                return (true, string.Empty);
+            }
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            return (false, $"HTTP {(int)resp.StatusCode}: {body}");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
         }
     }
 
@@ -244,6 +321,8 @@ public sealed class TunnelService : IDisposable
             _reconnectCts?.Cancel();
             _reconnectCts?.Dispose();
             _reconnectCts = null;
+            _activeSession = null;
+            _activeForwards = Array.Empty<PortForwardSpec>();
             proc = _tunnelProc;
             _tunnelProc = null;
         }

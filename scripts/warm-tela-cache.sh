@@ -7,7 +7,7 @@ set -euo pipefail
 
 AI_STUDIO="${AI_STUDIO:-/content/drive/MyDrive/AI-Studio}"
 TELA_DIR="${TELA_DIR:-/content/Tela-H3-Studio}"
-CACHE_ROOT="${CACHE_ROOT:-/content/tela-model-cache}"
+CACHE_ROOT="${CACHE_ROOT:-/content/model-cache/models}"
 CACHE_REF2VA="${CACHE_REF2VA:-false}"
 MIN_FREE_BUFFER_GB="${MIN_FREE_BUFFER_GB:-20}"
 
@@ -38,19 +38,26 @@ buffer_bytes = int(buffer_gb_str) * (1024 ** 3)
 drive_models = os.path.join(ai_studio, "models")
 
 def detect_gpu_info():
-    try:
-        out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-            text=True,
-            timeout=5,
-        ).strip().splitlines()[0]
-        parts = [p.strip() for p in out.split(",")]
-        return parts[0], int(float(parts[1]))
-    except Exception:
-        return "Unknown", 0
+    for query in ("name,memory.total,compute_cap", "name,memory.total"):
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", f"--query-gpu={query}", "--format=csv,noheader,nounits"],
+                text=True,
+                timeout=5,
+            ).strip().splitlines()[0]
+            parts = [p.strip() for p in out.split(",")]
+            name = parts[0]
+            vram = int(float(parts[1]))
+            cc_str = parts[2] if len(parts) > 2 else "0"
+            cc_major = int(float(cc_str.split(".")[0])) if cc_str else 0
+            return name, vram, cc_major, cc_str
+        except Exception:
+            continue
+    return "Unknown", 0, 0, "0"
 
-gpu_name, vram_mib = detect_gpu_info()
+gpu_name, vram_mib, cc_major, cc_str = detect_gpu_info()
 use_high_precision = vram_mib >= 38000
+skip_blackwell_nvfp4 = (0 < cc_major < 12)
 
 fl2va_int8 = "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors"
 fl2va_int4 = "diffusion_models/minimax-h3-fl2va-int4.safetensors"
@@ -66,10 +73,21 @@ else:
     ref2va_rel = ref2va_int4
     tier_label = "轻量档 (INT4)"
 
-print(f"[CACHE TIER] GPU={gpu_name} ({vram_mib / 1024:.1f} GiB VRAM) -> {tier_label}", flush=True)
+qwen_int4 = "text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors"
+qwen_int8 = "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+if not use_high_precision and os.path.isfile(os.path.join(drive_models, qwen_int4)):
+    qwen_rel = qwen_int4
+elif os.path.isfile(os.path.join(drive_models, qwen_int8)):
+    qwen_rel = qwen_int8
+elif os.path.isfile(os.path.join(drive_models, qwen_int4)):
+    qwen_rel = qwen_int4
+else:
+    qwen_rel = qwen_int8
+
+print(f"[CACHE TIER] GPU={gpu_name} ({vram_mib / 1024:.1f} GiB VRAM) -> {tier_label} | TE={os.path.basename(qwen_rel)}", flush=True)
 
 hot_rel_paths = [
-    "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+    qwen_rel,
     fl2va_rel,
     "vae/minimax_h3_video_vae_int8_convrot.safetensors",
     "vae/minimax_h3_audio_vae_fp32.safetensors",
@@ -208,6 +226,11 @@ if use_cache_dir:
                 continue
             src = os.path.join(sdir, fname)
             dst = os.path.join(ddir, fname)
+            if skip_blackwell_nvfp4 and "nvfp4" in fname.lower():
+                if os.path.islink(dst):
+                    os.unlink(dst)
+                print(f"[CACHE SKIP-ARCH] Skip Blackwell-only NVFP4 on sm_{cc_str.replace('.', '')}: {sub}/{fname}", flush=True)
+                continue
             if os.path.isfile(dst) and not os.path.islink(dst):
                 continue
             if os.path.islink(dst):

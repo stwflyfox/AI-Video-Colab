@@ -14,6 +14,12 @@ public sealed record ActiveColabSession(
     string Variant = "GPU"
 );
 
+public sealed record RemotePreStopCheckResult(
+    bool CanSafeStop,
+    string? BlockingReason,
+    string Summary
+);
+
 public static class SessionGuardService
 {
     private const string WslEnvPrefix =
@@ -238,6 +244,210 @@ public static class SessionGuardService
             onLog($"[停机明细] 关闭失败: [{session.Name}] | Endpoint={session.Endpoint} -> {ex.Message}");
             return false;
         }
+    }
+
+    public static async Task<string> QueryColabUsageAndSessionsAsync(CancellationToken ct)
+    {
+        var script =
+            $"{WslEnvPrefix}\n" +
+            "echo '=== Colab CU 用量 ==='\n" +
+            "colab usage 2>&1 || true\n" +
+            "echo '=== 活跃会话 ==='\n" +
+            "colab sessions 2>&1 || true\n";
+        return await RunWslScriptAsync(script, TimeSpan.FromSeconds(25), ct);
+    }
+
+    public static async Task<string> QueryRemoteStatusViaSshAsync(
+        string sessionName,
+        int comfyPort,
+        int telaPort,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(sessionName) || !Regex.IsMatch(sessionName, @"^[a-zA-Z0-9_-]+$"))
+        {
+            return string.Empty;
+        }
+
+        var remoteCmd =
+            "nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null || echo 'GPU_N/A'\n" +
+            "df -h /content /content/drive 2>/dev/null || df -h /content\n" +
+            $"curl -fsS -o /dev/null -w \"TELA_HTTP=%{{http_code}}\\n\" http://127.0.0.1:{telaPort}/ 2>/dev/null || echo \"TELA_NOT_RUNNING\"\n" +
+            $"curl -fsS http://127.0.0.1:{comfyPort}/system_stats 2>/dev/null | head -c 500 || echo \"COMFYUI_NOT_RUNNING\"\n";
+        var b64Remote = Convert.ToBase64String(Encoding.UTF8.GetBytes(remoteCmd));
+        var bashScript = $"{WslEnvPrefix}\ncolab ssh -s {sessionName} -- 'echo {b64Remote} | base64 -d | bash'\n";
+        return await RunWslScriptAsync(bashScript, TimeSpan.FromSeconds(30), ct);
+    }
+
+    public static async Task<RemotePreStopCheckResult> CheckAndStopRemoteServicesAsync(
+        string sessionName,
+        int comfyPort,
+        int telaPort,
+        Action<string> onLog,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(sessionName) || !Regex.IsMatch(sessionName, @"^[a-zA-Z0-9_-]+$"))
+        {
+            return new RemotePreStopCheckResult(false, $"非法会话名: {sessionName}", string.Empty);
+        }
+
+        onLog($"[安全停机] 正在对会话 [{sessionName}] 执行双服务联合检查 (ComfyUI :{comfyPort} 队列 + Tela 渲染进程 + Drive .part)...");
+        var checkCmd =
+            "set -uo pipefail\n" +
+            $"Q=$(curl -fsS http://127.0.0.1:{comfyPort}/queue 2>/dev/null || echo NO_COMFY)\n" +
+            "echo \"QUEUE=$Q\"\n" +
+            $"T_HTTP=$(curl -fsS -o /dev/null -w '%{{http_code}}' http://127.0.0.1:{telaPort}/ 2>/dev/null || echo 000)\n" +
+            "echo \"TELA_HTTP=$T_HTTP\"\n" +
+            "RUNNING_TELA=$(ps aux | grep -E '[t]ela (render|quantize)' || true)\n" +
+            "echo \"RUNNING_TELA=$RUNNING_TELA\"\n" +
+            "PARTS=$(timeout 8 find /content/drive/MyDrive/AI-Studio/models /content/drive/MyDrive/AI-Studio/output /content/drive/MyDrive/AI-Studio/Tela-Studio/outputs -maxdepth 3 -name \"*.part\" 2>/dev/null || true)\n" +
+            "echo \"PARTS=$PARTS\"\n";
+        var b64Check = Convert.ToBase64String(Encoding.UTF8.GetBytes(checkCmd));
+        string checkOut;
+        try
+        {
+            checkOut = await RunWslScriptAsync($"{WslEnvPrefix}\ncolab ssh -s {sessionName} -- 'echo {b64Check} | base64 -d | bash'\n", TimeSpan.FromSeconds(35), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new RemotePreStopCheckResult(false, $"停机前联合检查失败（可检查远端状态或使用【强制停止】）：{ex.Message}", string.Empty);
+        }
+
+        var lines = checkOut.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        var qLine = lines.FirstOrDefault(l => l.StartsWith("QUEUE=", StringComparison.Ordinal))?["QUEUE=".Length..] ?? "";
+        var telaLine = lines.FirstOrDefault(l => l.StartsWith("RUNNING_TELA=", StringComparison.Ordinal))?["RUNNING_TELA=".Length..] ?? "";
+        var partsLine = lines.FirstOrDefault(l => l.StartsWith("PARTS=", StringComparison.Ordinal))?["PARTS=".Length..] ?? "";
+
+        if (!string.IsNullOrWhiteSpace(qLine) && qLine != "NO_COMFY" && Regex.IsMatch(qLine, @"""queue_running""\s*:\s*\[[^\]]"))
+        {
+            return new RemotePreStopCheckResult(false, "检测到 ComfyUI 仍有正在运行的队列任务，请等待任务完成并确认写入 Drive 后重试，或使用【强制停止】。", checkOut);
+        }
+
+        if (!string.IsNullOrWhiteSpace(telaLine))
+        {
+            return new RemotePreStopCheckResult(false, $"检测到 Tela 仍有正在进行的渲染/量化任务 ({telaLine.Trim()})，请等待完成后重试，或使用【强制停止】。", checkOut);
+        }
+
+        if (!string.IsNullOrWhiteSpace(partsLine))
+        {
+            return new RemotePreStopCheckResult(false, $"检测到 Drive 上仍有未完成的 .part 临时文件 ({partsLine.Trim()})，请确认同步完成后再停止，或使用【强制停止】。", checkOut);
+        }
+
+        onLog($"[安全停机] 会话 [{sessionName}] 队列与 Drive 同步均空闲，正在优雅结束远端服务并回写新下载模型到 Drive...");
+        var stopCmd =
+            "pkill -f \"python.*main\\.py\" 2>/dev/null || true\n" +
+            "pkill -f \"run_tela\\.py|studio\\.app\" 2>/dev/null || true\n" +
+            "sleep 1\n" +
+            "if [ -x /content/tela-scripts/sync-tela-cache-to-drive.sh ]; then\n" +
+            "  bash /content/tela-scripts/sync-tela-cache-to-drive.sh || true\n" +
+            "fi\n" +
+            "sync\n";
+        var b64Stop = Convert.ToBase64String(Encoding.UTF8.GetBytes(stopCmd));
+        try
+        {
+            var stopOut = await RunWslScriptAsync($"{WslEnvPrefix}\ncolab ssh -s {sessionName} -- 'echo {b64Stop} | base64 -d | bash'\n", TimeSpan.FromSeconds(180), ct);
+            foreach (var line in stopOut.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                onLog($"[停机回写] {line.Trim()}");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            onLog($"[安全停机] 优雅关闭远端进程/sync 时出现非致命提示: {ex.Message}");
+        }
+
+        return new RemotePreStopCheckResult(true, null, "OK");
+    }
+
+    public static async Task<DateTimeOffset?> QuerySessionCreatedUtcAsync(string? endpoint, CancellationToken ct)
+    {
+        var epArg = string.IsNullOrWhiteSpace(endpoint) ? "" : endpoint.Trim();
+        if (!string.IsNullOrEmpty(epArg) && !Regex.IsMatch(epArg, @"^[a-zA-Z0-9_-]+$"))
+        {
+            return null;
+        }
+
+        var pyScript =
+            "import sys, requests\n" +
+            "from datetime import datetime\n" +
+            "from colab_cli.common import state\n" +
+            "from colab_cli.client import COLAB_CLIENT_AGENT_HEADER\n" +
+            "ep = sys.argv[1].strip() if len(sys.argv) > 1 else ''\n" +
+            "assignments = state.client.list_assignments()\n" +
+            "match = next((a for a in assignments if ep and a.endpoint == ep), None)\n" +
+            "if match is None:\n" +
+            "    match = next((a for a in assignments if str(a.variant).endswith('GPU')), assignments[0] if assignments else None)\n" +
+            "if match is None:\n" +
+            "    raise SystemExit(0)\n" +
+            "base = match.runtime_proxy_info.url.rstrip('/')\n" +
+            "headers = {\n" +
+            "    'X-Colab-Runtime-Proxy-Token': match.runtime_proxy_info.token,\n" +
+            "    COLAB_CLIENT_AGENT_HEADER['key']: COLAB_CLIENT_AGENT_HEADER['value'],\n" +
+            "}\n" +
+            "r = requests.get(base + '/api/contents', headers=headers, timeout=8)\n" +
+            "if r.status_code != 200:\n" +
+            "    raise SystemExit(0)\n" +
+            "d = r.json()\n" +
+            "items = {it.get('name'): it for it in (d.get('content') or []) if isinstance(it, dict)}\n" +
+            "def parse_ts(val):\n" +
+            "    if not val:\n" +
+            "        return None\n" +
+            "    return datetime.fromisoformat(val.replace('Z', '+00:00'))\n" +
+            "dev_dt = parse_ts((items.get('dev') or {}).get('created'))\n" +
+            "opt_dt = parse_ts((items.get('opt') or {}).get('created'))\n" +
+            "if dev_dt and opt_dt:\n" +
+            "    diff = (dev_dt - opt_dt).total_seconds()\n" +
+            "    chosen = opt_dt if 0 <= diff <= 600 else dev_dt\n" +
+            "else:\n" +
+            "    chosen = dev_dt or opt_dt or parse_ts(d.get('last_modified')) or parse_ts(d.get('created'))\n" +
+            "if chosen:\n" +
+            "    print('CREATED_UTC=' + chosen.isoformat())\n";
+
+        var pyB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(pyScript));
+        var bashScript =
+            $"{WslEnvPrefix}\n" +
+            $"echo {pyB64} | base64 -d > /tmp/ai_video_uptime.py\n" +
+            $"/root/.local/share/uv/tools/google-colab-cli/bin/python /tmp/ai_video_uptime.py '{epArg}'\n" +
+            "rc=$?\n" +
+            "rm -f /tmp/ai_video_uptime.py\n" +
+            "exit $rc\n";
+
+        try
+        {
+            var output = await RunWslScriptAsync(bashScript, TimeSpan.FromSeconds(20), ct);
+            foreach (var rawLine in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (rawLine.StartsWith("CREATED_UTC=", StringComparison.Ordinal))
+                {
+                    var ts = rawLine["CREATED_UTC=".Length..].Trim();
+                    if (DateTimeOffset.TryParse(
+                            ts,
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            System.Globalization.DateTimeStyles.RoundtripKind,
+                            out var dto))
+                    {
+                        return dto;
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            // Best-effort uptime calibration; non-fatal if runtime proxy temporarily times out
+        }
+
+        return null;
     }
 
     private static async Task<string> RunWslScriptAsync(string bashScript, TimeSpan timeout, CancellationToken ct)

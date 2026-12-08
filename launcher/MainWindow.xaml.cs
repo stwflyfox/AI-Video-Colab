@@ -35,12 +35,15 @@ public partial class MainWindow : Window
     private readonly ProcessRunner _statusRunner = new();
     private readonly TunnelService _tunnel = new();
     private readonly DispatcherTimer _statusRefreshTimer = new();
+    private readonly DispatcherTimer _uptimeTimer = new();
     private readonly List<Border> _stagePillBorders = new();
     private readonly List<TextBlock> _stagePillTexts = new();
     private readonly StringBuilder _logPlainBuffer = new();
 
     private string? _workspaceRoot;
-    private ModeProfile _currentProfile = ModeCatalog.TelaStudio;
+    private string? _activeSessionName;
+    private DateTimeOffset? _gpuAllocatedUtc;
+    private string? _uptimeSessionEndpoint;
     private CancellationTokenSource? _opCts;
     private CancellationTokenSource? _statusCts;
     private bool _isWorkflowRunning;
@@ -52,14 +55,16 @@ public partial class MainWindow : Window
     private int? _stuckWslPid;
     private int _currentStage;
     private bool _isLoadingChromeProfiles;
+    private readonly bool _isUiInitialized;
 
     private Forms.NotifyIcon? _trayIcon;
 
     public MainWindow()
     {
         InitializeComponent();
+        _isUiInitialized = true;
         InitializeStagePills();
-        InitializeModes();
+        UpdateUiForServiceSelection();
         InitializeTrayIcon();
 
         _tunnel.TunnelExited += OnTunnelExited;
@@ -67,6 +72,8 @@ public partial class MainWindow : Window
         _tunnel.TunnelReconnected += OnTunnelReconnected;
         _statusRefreshTimer.Interval = TimeSpan.FromMinutes(10);
         _statusRefreshTimer.Tick += OnStatusRefreshTimerTick;
+        _uptimeTimer.Interval = TimeSpan.FromSeconds(1);
+        _uptimeTimer.Tick += (_, _) => UpdateUptimeText();
         Loaded += OnMainWindowLoaded;
         Closing += OnMainWindowClosing;
     }
@@ -101,12 +108,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void InitializeModes()
-    {
-        ModeComboBox.ItemsSource = ModeCatalog.All;
-        ModeComboBox.DisplayMemberPath = nameof(ModeProfile.DisplayName);
-        ModeComboBox.SelectedIndex = 0;
-    }
+        // Initialized in constructor after InitializeComponent via UpdateUiForServiceSelection
 
     private void InitializeTrayIcon()
     {
@@ -192,46 +194,135 @@ public partial class MainWindow : Window
         await CheckWslHealthAsync();
     }
 
-    private void OnModeSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void OnServiceSelectionChanged(object sender, RoutedEventArgs e)
     {
-        if (ModeComboBox.SelectedItem is not ModeProfile profile)
+        if (!_isUiInitialized)
+        {
+            return;
+        }
+        UpdateUiForServiceSelection();
+    }
+
+    private void OnPortTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_isUiInitialized)
+        {
+            return;
+        }
+        UpdateServiceButtons();
+    }
+
+    private void UpdateUiForServiceSelection()
+    {
+        if (EnableTelaCheckBox == null || EnableComfyCheckBox == null || GpuComboBox == null)
         {
             return;
         }
 
-        _currentProfile = profile;
-        GpuComboBox.ItemsSource = profile.GpuOptions;
-        GpuComboBox.SelectedItem = profile.GpuOptions.FirstOrDefault(g => g.Value == profile.DefaultGpuValue) ?? profile.GpuOptions.FirstOrDefault();
-        GpuComboBox.ToolTip = profile.Kind == LauncherModeKind.ComfyUI
-            ? "Auto 顺序: G4 → A100高内存 → A100标准版"
-            : "高阶显卡: G4↔A100高内存 | 低阶显卡: A100标准版↔L4 | 全部显卡: G4→A100高内存→A100标准版→L4";
-        PortTextBox.Text = profile.DefaultPort.ToString();
-        UpdateUrlDisplay(profile.DefaultPort);
-        RefreshSessionLabel();
+        var useTela = EnableTelaCheckBox.IsChecked == true;
+        var useComfy = EnableComfyCheckBox.IsChecked == true;
+        var prevValue = (GpuComboBox.SelectedItem as GpuOptionItem)?.Value;
+
+        GpuOptionItem[] options;
+        string defaultVal;
+        string tooltip;
+
+        if (useTela && useComfy)
+        {
+            options = ModeCatalog.DualGpuOptions;
+            defaultVal = "G4";
+            tooltip = "同时运行 Tela (需 sm_86+) 与 ComfyUI (需大显存) 仅 G4 (96GB, sm_120) 兼容；A100 (sm_80) 仅支持 ComfyUI";
+        }
+        else if (useComfy)
+        {
+            options = ModeCatalog.ComfyUI.GpuOptions;
+            defaultVal = "HighTier";
+            tooltip = "高阶显卡: G4↔A100高内存 | 全部显卡: G4→A100高内存→A100标准版";
+        }
+        else
+        {
+            options = ModeCatalog.TelaStudio.GpuOptions;
+            defaultVal = "G4";
+            tooltip = "Tela 仅支持 sm_86+ (G4 / L4)，不支持 A100 (sm_80)；全部显卡按 G4↔L4 轮询";
+        }
+
+        GpuComboBox.ItemsSource = options;
+        GpuComboBox.SelectedItem = options.FirstOrDefault(g => g.Value == prevValue)
+            ?? options.FirstOrDefault(g => g.Value == defaultVal)
+            ?? options.FirstOrDefault();
+        GpuComboBox.ToolTip = tooltip;
+        UpdateServiceButtons();
     }
 
-    private void RefreshSessionLabel()
+    private void UpdateServiceButtons()
     {
+        if (OpenTelaButton == null || OpenComfyButton == null)
+        {
+            return;
+        }
+        var telaPort = GetTelaPort();
+        var comfyPort = GetComfyPort();
+        OpenTelaButton.Content = $"Tela :{telaPort}";
+        OpenComfyButton.Content = $"ComfyUI :{comfyPort}";
+    }
+
+    private void RefreshSessionLabel(string? overrideSession = null)
+    {
+        if (!string.IsNullOrWhiteSpace(overrideSession))
+        {
+            _activeSessionName = overrideSession;
+            SessionPillText.Text = $"会话: {overrideSession}";
+            return;
+        }
         if (string.IsNullOrWhiteSpace(_workspaceRoot))
         {
             return;
         }
-        var sess = SessionConfigReader.ReadActiveSession(_workspaceRoot, _currentProfile);
+        if (!string.IsNullOrWhiteSpace(_activeSessionName))
+        {
+            SessionPillText.Text = $"会话: {_activeSessionName}";
+            return;
+        }
+        var primaryProfile = EnableTelaCheckBox.IsChecked == true ? ModeCatalog.TelaStudio : ModeCatalog.ComfyUI;
+        var sess = SessionConfigReader.ReadActiveSession(_workspaceRoot, primaryProfile);
         SessionPillText.Text = $"会话: {sess}";
     }
 
-    private int GetConfiguredPort()
+    private int GetTelaPort()
     {
-        if (int.TryParse(PortTextBox.Text.Trim(), out var port) && port is >= 1024 and <= 65535)
+        if (TelaPortTextBox != null && int.TryParse(TelaPortTextBox.Text.Trim(), out var port) && port is >= 1024 and <= 65535)
         {
             return port;
         }
-        return _currentProfile.DefaultPort;
+        return ModeCatalog.TelaStudio.DefaultPort;
     }
 
-    private void UpdateUrlDisplay(int port)
+    private int GetComfyPort()
     {
-        UrlLinkButton.Content = $"http://127.0.0.1:{port}";
+        if (ComfyPortTextBox != null && int.TryParse(ComfyPortTextBox.Text.Trim(), out var port) && port is >= 1024 and <= 65535)
+        {
+            return port;
+        }
+        return ModeCatalog.ComfyUI.DefaultPort;
+    }
+
+    private List<string> ReadKnownSessionNames()
+    {
+        var names = new List<string>();
+        if (!string.IsNullOrWhiteSpace(_activeSessionName))
+        {
+            names.Add(_activeSessionName);
+        }
+        if (!string.IsNullOrWhiteSpace(_tunnel.ActiveSession))
+        {
+            names.Add(_tunnel.ActiveSession);
+        }
+        if (!string.IsNullOrWhiteSpace(_workspaceRoot))
+        {
+            names.Add(SessionConfigReader.ReadActiveSession(_workspaceRoot, ModeCatalog.TelaStudio));
+            names.Add(SessionConfigReader.ReadActiveSession(_workspaceRoot, ModeCatalog.ComfyUI));
+        }
+        return names.Where(n => !string.IsNullOrWhiteSpace(n) && n != "?").Distinct(StringComparer.Ordinal).ToList();
     }
 
     private async Task<bool> CheckWslHealthAsync()
@@ -281,14 +372,32 @@ public partial class MainWindow : Window
             return;
         }
 
+        var useTela = EnableTelaCheckBox.IsChecked == true;
+        var useComfy = EnableComfyCheckBox.IsChecked == true;
+        if (!useTela && !useComfy)
+        {
+            AppendLog("请至少勾选 Tela-H3-Studio 或 ComfyUI 中的一个服务。", LogLevel.Warning);
+            System.Windows.MessageBox.Show("请至少勾选一个要启动的服务（Tela-H3-Studio 或 ComfyUI）。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var telaPort = GetTelaPort();
+        var comfyPort = GetComfyPort();
+        if (useTela && useComfy && telaPort == comfyPort)
+        {
+            AppendLog($"Tela ({telaPort}) 与 ComfyUI ({comfyPort}) 端口不能相同，请修改后重试。", LogLevel.Warning);
+            System.Windows.MessageBox.Show($"Tela 与 ComfyUI 不能使用相同端口 ({telaPort})，请修改其中一个端口。", "端口冲突", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
         if (!await CheckWslHealthAsync())
         {
             return;
         }
 
-        var port = GetConfiguredPort();
-        UpdateUrlDisplay(port);
-        var gpu = (GpuComboBox.SelectedItem as GpuOptionItem)?.Value ?? _currentProfile.DefaultGpuValue;
+        UpdateServiceButtons();
+        var fallbackGpu = (useTela && useComfy) || !useComfy ? "G4" : "HighTier";
+        var gpu = (GpuComboBox.SelectedItem as GpuOptionItem)?.Value ?? fallbackGpu;
         var skipWarm = SkipWarmCacheCheckBox.IsChecked == true;
         var skipModels = SkipModelsCheckBox.IsChecked == true;
         var enableLan = LanShareCheckBox.IsChecked == true;
@@ -298,16 +407,27 @@ public partial class MainWindow : Window
         var ct = _opCts.Token;
         StopAutoRefreshTimer();
         SetRunningState(true);
+        FreeVramButton.IsEnabled = false;
         _lastDriveAuthUrl = null;
         _hasAutoOpenedDriveAuthUrl = false;
         _awaitingDriveAuthUrl = false;
         DriveAuthBanner.Visibility = Visibility.Collapsed;
-        SetStage(1, "正在检查 WSL2 环境与会话...");
+        SetStage(1, "正在检查 WSL2 环境与云端会话...");
         SetBadge("启动中", "#DBEAFE", "#1E40AF");
         var shouldStartAutoStatusRefresh = false;
 
         try
         {
+            // 如果此前有旧共享隧道运行（例如热追加第二个服务），先暂时撤回隧道释放 SSH 通道防止 429
+            if (_tunnel.IsTunnelRunning)
+            {
+                AppendLog("[启动] 检测到现有本地 SSH 隧道，先暂时断开以便同步/拉起远端服务...", LogLevel.Info);
+                foreach (var known in ReadKnownSessionNames())
+                {
+                    await _tunnel.StopTunnelAndCleanWslAsync(known);
+                }
+            }
+
             // 0. Pre-flight check for any active GPU sessions on server
             SetStage(1, "正在检查当前活跃的 Colab 显卡会话...");
             var activeSessions = await SessionGuardService.GetActiveGpuSessionsAsync(ct);
@@ -317,6 +437,14 @@ public partial class MainWindow : Window
             {
                 var descLines = string.Join("\n", activeSessions.Select(s =>
                     $"• [{s.Name}] 显卡: {s.Hardware} ({s.Shape})"));
+                if (useComfy && activeSessions.Any(s => string.Equals(s.Hardware, "L4", StringComparison.OrdinalIgnoreCase)))
+                {
+                    descLines += "\n\n⚠ 提醒：当前勾选了 ComfyUI，但在线实例为 L4 (24GB 显存)，运行 ComfyUI 容易爆显存，建议取消勾选 ComfyUI 仅跑 Tela 或选择【关闭后重新申请】。";
+                }
+                if (useTela && activeSessions.Any(s => s.Hardware.Contains("A100", StringComparison.OrdinalIgnoreCase)))
+                {
+                    descLines += "\n\n⚠ 提醒：当前勾选了 Tela-H3-Studio，但在线实例为 A100 (sm_80)，官方 tela 引擎仅支持 sm_86+ (G4/L4) 无法在 A100 上运行。建议取消勾选 Tela 仅用 ComfyUI，或选择【关闭后重新申请】。";
+                }
                 BringToForeground();
                 var choice = ShowExistingSessionDialog(descLines);
 
@@ -335,9 +463,10 @@ public partial class MainWindow : Window
                     string targetSessionName;
                     if (target.IsAnonymous)
                     {
+                        var adoptKind = useTela ? LauncherModeKind.TelaStudio : LauncherModeKind.ComfyUI;
                         targetSessionName = await SessionGuardService.AdoptAnonymousSessionAsync(
                             target,
-                            _currentProfile.Kind,
+                            adoptKind,
                             msg => AppendLog(msg, LogLevel.Info),
                             ct);
                         sessionNames.Add(targetSessionName);
@@ -354,7 +483,8 @@ public partial class MainWindow : Window
                         msg => AppendLog(msg, LogLevel.Warning),
                         ct);
                     reuseSessionArg = targetSessionName;
-                    SessionPillText.Text = $"会话: {targetSessionName}";
+                    RefreshSessionLabel(targetSessionName);
+                    await SyncGpuUptimeFromServerAsync(target, ct);
                 }
                 else
                 {
@@ -372,6 +502,7 @@ public partial class MainWindow : Window
                             msg => AppendLog(msg, LogLevel.Info),
                             ct);
                     }
+                    StopGpuUptimeClock();
                     AppendLog("已有云端实例已释放，准备按当前策略重新申请显卡...", LogLevel.Success);
                 }
             }
@@ -384,75 +515,156 @@ public partial class MainWindow : Window
                     ct);
             }
 
-            // 1. Optional LAN sharing via elevated lan-share.ps1 before tunnel
-            if (enableLan)
+            // 1. Optional LAN sharing once for all selected ports
+            var selectedPorts = new List<int>();
+            if (useTela) selectedPorts.Add(telaPort);
+            if (useComfy) selectedPorts.Add(comfyPort);
+            if (enableLan && selectedPorts.Count > 0)
             {
-                await TryEnableLanShareAsync(port);
+                await TryEnableLanShareAsync(selectedPorts);
             }
 
-            // 2. Run start.ps1 or start1.ps1 with -NoTunnel -NoBrowser -NoLan
-            var argList = new List<string>
+            // 2. Serially run start1.ps1 (Tela) and/or start.ps1 (ComfyUI) sharing the same session
+            string? resolvedSession = reuseSessionArg;
+
+            if (useTela)
             {
-                $"-Port {port}",
-                $"-Gpu {gpu}",
-                "-NoTunnel",
-                "-NoLan",
-                "-NoBrowser"
-            };
-            if (!string.IsNullOrWhiteSpace(reuseSessionArg)) argList.Add($"-ReuseSession {reuseSessionArg}");
-            if (skipWarm) argList.Add("-NoWarmCache");
-            if (skipModels) argList.Add("-SkipModels");
-            if (_currentProfile.SupportsNoPopup) argList.Add("-NoPopup");
+                var telaGpu = gpu is "G4" or "L4" or "Auto" ? gpu : "G4";
+                var telaArgs = new List<string>
+                {
+                    $"-Port {telaPort}",
+                    $"-Gpu {telaGpu}",
+                    "-NoTunnel",
+                    "-NoLan",
+                    "-NoBrowser",
+                    "-NoPopup"
+                };
+                if (!string.IsNullOrWhiteSpace(resolvedSession)) telaArgs.Add($"-ReuseSession {resolvedSession}");
+                if (skipWarm) telaArgs.Add("-NoWarmCache");
+                if (skipModels) telaArgs.Add("-SkipModels");
 
-            var args = string.Join(" ", argList);
-            AppendLog($"开始执行 {_currentProfile.StartScript} {args}", LogLevel.Info);
+                var argStr = string.Join(" ", telaArgs);
+                AppendLog($"[Tela-H3-Studio] 开始执行 start1.ps1 {argStr}", LogLevel.Info);
+                var rcTela = await _runner.RunPowerShellScriptAsync(
+                    _workspaceRoot,
+                    ModeCatalog.TelaStudio.StartScript,
+                    argStr,
+                    HandleScriptLogLine,
+                    ct);
+                DriveAuthBanner.Visibility = Visibility.Collapsed;
 
-            var exitCode = await _runner.RunPowerShellScriptAsync(
-                _workspaceRoot,
-                _currentProfile.StartScript,
-                args,
-                HandleScriptLogLine,
-                ct);
+                if (rcTela != 0)
+                {
+                    SetBadge("启动失败", "#FEE2E2", "#991B1B");
+                    AppendLog($"start1.ps1 退出码非零 ({rcTela})，已中止启动。", LogLevel.Error);
+                    return;
+                }
 
-            DriveAuthBanner.Visibility = Visibility.Collapsed;
+                resolvedSession = SessionConfigReader.ReadActiveSession(_workspaceRoot, ModeCatalog.TelaStudio);
+                RefreshSessionLabel(resolvedSession);
+            }
 
-            if (exitCode != 0)
+            if (useComfy)
+            {
+                var comfyGpu = gpu is "HighTier" or "Auto" or "G4" or "A100-HighMem" or "A100-Std" ? gpu : "HighTier";
+                var comfyArgs = new List<string>
+                {
+                    $"-Port {comfyPort}",
+                    $"-Gpu {comfyGpu}",
+                    "-NoTunnel",
+                    "-NoLan",
+                    "-NoBrowser"
+                };
+                if (!string.IsNullOrWhiteSpace(resolvedSession)) comfyArgs.Add($"-ReuseSession {resolvedSession}");
+                if (skipWarm) comfyArgs.Add("-NoWarmCache");
+                if (skipModels) comfyArgs.Add("-SkipModels");
+
+                var argStr = string.Join(" ", comfyArgs);
+                AppendLog($"[ComfyUI] 开始执行 start.ps1 {argStr}", LogLevel.Info);
+                var rcComfy = await _runner.RunPowerShellScriptAsync(
+                    _workspaceRoot,
+                    ModeCatalog.ComfyUI.StartScript,
+                    argStr,
+                    HandleScriptLogLine,
+                    ct);
+                DriveAuthBanner.Visibility = Visibility.Collapsed;
+
+                if (rcComfy != 0)
+                {
+                    SetBadge("启动失败", "#FEE2E2", "#991B1B");
+                    AppendLog($"start.ps1 退出码非零 ({rcComfy})，已中止启动。", LogLevel.Error);
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(resolvedSession))
+                {
+                    resolvedSession = SessionConfigReader.ReadActiveSession(_workspaceRoot, ModeCatalog.ComfyUI);
+                }
+                RefreshSessionLabel(resolvedSession);
+            }
+
+            if (string.IsNullOrWhiteSpace(resolvedSession))
             {
                 SetBadge("启动失败", "#FEE2E2", "#991B1B");
-                AppendLog($"{_currentProfile.StartScript} 退出码非零 ({exitCode})，已中止启动。", LogLevel.Error);
+                AppendLog("未能识别有效云端会话名，无法建立 SSH 隧道。", LogLevel.Error);
                 return;
             }
 
-            // 3. Read resolved active session and start managed SSH tunnel
-            var sessionName = SessionConfigReader.ReadActiveSession(_workspaceRoot, _currentProfile);
-            SessionPillText.Text = $"会话: {sessionName}";
-            SetStage(7, $"正在建立本地 SSH 端口转发 127.0.0.1:{port} ({sessionName})...");
-            AppendLog($"远端服务已就绪，正在建立独立本地 SSH 隧道 -> http://127.0.0.1:{port} (会话: {sessionName})", LogLevel.Info);
+            // 3. Build single shared multi-port SSH tunnel
+            var forwards = new List<PortForwardSpec>();
+            if (useTela) forwards.Add(new PortForwardSpec(LauncherModeKind.TelaStudio, "Tela-H3-Studio", telaPort, ModeCatalog.TelaStudio.HealthPath));
+            if (useComfy) forwards.Add(new PortForwardSpec(LauncherModeKind.ComfyUI, "ComfyUI", comfyPort, ModeCatalog.ComfyUI.HealthPath));
 
-            _tunnel.StartTunnel(sessionName, port, (line, isErr) =>
-                Dispatcher.BeginInvoke(() => AppendLog(line, isErr ? LogLevel.Warning : LogLevel.Info)),
-                _currentProfile.HealthPath);
+            var portDesc = string.Join(" + ", forwards.Select(f => $"{f.DisplayName}:{f.Port}"));
+            SetStage(7, $"正在建立共享 SSH 隧道 ({portDesc} | {resolvedSession})...");
+            AppendLog($"远端服务已就绪，正在建立共享单通道 SSH 隧道 -> {portDesc} (会话: {resolvedSession})", LogLevel.Info);
 
-            // 4. Wait for HTTP 200 readiness, then open Chrome automatically
-            var baseUrl = $"http://127.0.0.1:{port}";
-            var healthUrl = baseUrl + _currentProfile.HealthPath;
-            SetStage(8, $"等待本地端口 {port} 服务响应...");
-            var ready = await _tunnel.WaitForHttpReadyAsync(healthUrl, TimeSpan.FromSeconds(90), ct);
+            _tunnel.StartTunnel(resolvedSession, forwards, (line, isErr) =>
+                Dispatcher.BeginInvoke(() => AppendLog(line, isErr ? LogLevel.Warning : LogLevel.Info)));
 
-            if (!ready)
+            // 4. Wait for HTTP readiness of all enabled services in parallel
+            SetStage(8, $"等待本地端口服务响应 ({portDesc})...");
+            var waitTasks = forwards.Select(async f =>
+            {
+                var ok = await _tunnel.WaitForHttpReadyAsync($"http://127.0.0.1:{f.Port}{f.HealthPath}", TimeSpan.FromSeconds(90), ct);
+                return (Spec: f, Ready: ok);
+            }).ToList();
+            var probeResults = await Task.WhenAll(waitTasks);
+
+            var readySpecs = probeResults.Where(r => r.Ready).Select(r => r.Spec).ToList();
+            var failedSpecs = probeResults.Where(r => !r.Ready).Select(r => r.Spec).ToList();
+
+            if (readySpecs.Count == 0)
             {
                 SetBadge("隧道未就绪", "#FEF3C7", "#92400E");
-                AppendLog($"端口 {port} 在 90 秒内未返回就绪响应，可检查远端日志或点击【检查实例】。", LogLevel.Warning);
+                AppendLog($"端口 ({portDesc}) 在 90 秒内未返回就绪响应，可检查远端日志或点击【检查实例】。", LogLevel.Warning);
                 return;
             }
 
-            SetStage(8, $"已就绪：{baseUrl}");
-            SetBadge("运行中", "#D1FAE5", "#065F46");
-            AppendLog($"启动完成！本地访问地址: {baseUrl}", LogLevel.Success);
+            if (failedSpecs.Count > 0)
+            {
+                var okDesc = string.Join(", ", readySpecs.Select(f => $"{f.DisplayName}:{f.Port}"));
+                var failDesc = string.Join(", ", failedSpecs.Select(f => $"{f.DisplayName}:{f.Port}"));
+                SetStage(8, $"部分就绪：{okDesc}");
+                SetBadge("部分就绪", "#FEF3C7", "#92400E");
+                AppendLog($"部分服务已就绪 ({okDesc})，以下服务在 90 秒内暂未就绪: {failDesc}", LogLevel.Warning);
+            }
+            else
+            {
+                var readyUrls = string.Join(" | ", readySpecs.Select(f => $"http://127.0.0.1:{f.Port}"));
+                SetStage(8, $"已就绪：{readyUrls}");
+                SetBadge("运行中", "#D1FAE5", "#065F46");
+                AppendLog($"全部服务启动完成！本地访问地址: {readyUrls}", LogLevel.Success);
+            }
+
+            FreeVramButton.IsEnabled = readySpecs.Any(f => f.Kind == LauncherModeKind.ComfyUI);
 
             if (autoChrome)
             {
-                OpenBrowserForUrl(baseUrl);
+                foreach (var spec in readySpecs)
+                {
+                    OpenBrowserForUrl($"http://127.0.0.1:{spec.Port}");
+                }
             }
             shouldStartAutoStatusRefresh = true;
         }
@@ -482,9 +694,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task TryEnableLanShareAsync(int port)
+    private async Task TryEnableLanShareAsync(IReadOnlyList<int> ports)
     {
-        if (string.IsNullOrWhiteSpace(_workspaceRoot)) return;
+        if (string.IsNullOrWhiteSpace(_workspaceRoot) || ports.Count == 0) return;
         var lanScript = Path.Combine(_workspaceRoot, "lan-share.ps1");
         if (!File.Exists(lanScript))
         {
@@ -492,13 +704,14 @@ public partial class MainWindow : Window
             return;
         }
 
-        AppendLog("正在提权配置局域网端口转发 (lan-share.ps1 -Enable)...", LogLevel.Info);
+        var portsArg = string.Join(",", ports.Distinct());
+        AppendLog($"正在提权配置局域网端口转发 (lan-share.ps1 -Enable -Ports {portsArg})...", LogLevel.Info);
         try
         {
             var psi = new System.Diagnostics.ProcessStartInfo
             {
                 FileName = "powershell.exe",
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{lanScript}\" -Enable -Port {port}",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{lanScript}\" -Enable -Ports {portsArg}",
                 UseShellExecute = true,
                 Verb = "runas"
             };
@@ -506,7 +719,7 @@ public partial class MainWindow : Window
             if (proc != null)
             {
                 await proc.WaitForExitAsync();
-                AppendLog(proc.ExitCode == 0 ? "局域网共享配置完成。" : $"lan-share.ps1 返回码 {proc.ExitCode}。",
+                AppendLog(proc.ExitCode == 0 ? $"局域网共享配置完成 ({portsArg})。" : $"lan-share.ps1 返回码 {proc.ExitCode}。",
                     proc.ExitCode == 0 ? LogLevel.Success : LogLevel.Warning);
             }
         }
@@ -553,25 +766,30 @@ public partial class MainWindow : Window
             return false;
         }
 
-        var port = GetConfiguredPort();
-        var sessionName = SessionConfigReader.ReadActiveSession(_workspaceRoot, _currentProfile);
+        var telaPort = GetTelaPort();
+        var comfyPort = GetComfyPort();
 
         _opCts = new CancellationTokenSource();
         var ct = _opCts.Token;
         StopAutoRefreshTimer();
         SetRunningState(true);
+        FreeVramButton.IsEnabled = false;
         SetBadge("正在停止", "#FEF3C7", "#92400E");
         var shouldRefreshStatus = false;
 
         try
         {
-            AppendLog($"正在断开本地 SSH 隧道并扫描 Colab 全部活跃实例...", LogLevel.Info);
-            await _tunnel.StopTunnelAndCleanWslAsync(sessionName);
+            AppendLog("正在断开本地共享 SSH 隧道并扫描 Colab 全部活跃实例...", LogLevel.Info);
+            var knownNames = ReadKnownSessionNames();
+            foreach (var kn in knownNames)
+            {
+                await _tunnel.StopTunnelAndCleanWslAsync(kn);
+            }
 
             var allSessions = await SessionGuardService.GetAllActiveSessionsAsync(ct);
             var namesToClean = allSessions
                 .Select(s => s.Name)
-                .Append(sessionName)
+                .Concat(knownNames)
                 .Where(n => !string.IsNullOrWhiteSpace(n) && n != "?")
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
@@ -586,6 +804,8 @@ public partial class MainWindow : Window
 
             if (allSessions.Count == 0)
             {
+                _activeSessionName = null;
+                VramPillText.Text = "VRAM: --";
                 SetStage(0, "当前无活跃云端实例。");
                 SetBadge("已停止", "#E5E7EB", "#374151");
                 AppendLog("[停机汇总] 当前 Colab 服务端无任何活跃实例。本次关闭 0 个云端实例，当前服务端剩余活跃实例: 0 个。", LogLevel.Success);
@@ -598,55 +818,33 @@ public partial class MainWindow : Window
                 AppendLog($"[停机扫描]   • [{s.Name}] | Endpoint={s.Endpoint} | 硬件={s.Hardware} ({s.Shape}, {s.Variant})", LogLevel.Info);
             }
 
-            var failedCount = 0;
-            var hasTargetOnServer = allSessions.Any(s =>
-                !s.IsAnonymous && string.Equals(s.Name, sessionName, StringComparison.Ordinal));
-
-            if (!force && hasTargetOnServer)
+            if (!force)
             {
-                var targetSess = allSessions.First(s =>
-                    !s.IsAnonymous && string.Equals(s.Name, sessionName, StringComparison.Ordinal));
-                var stopArgs = new List<string>();
-                if (_currentProfile.Kind == LauncherModeKind.TelaStudio) stopArgs.Add($"-Port {port}");
-                var argStr = string.Join(" ", stopArgs);
-                AppendLog($"[停机明细] 正在对当前模式会话 [{sessionName}] 执行安全停机脚本 {_currentProfile.StopScript} {argStr}...", LogLevel.Info);
-
-                var exitCode = await _runner.RunPowerShellScriptAsync(
-                    _workspaceRoot,
-                    _currentProfile.StopScript,
-                    argStr,
-                    HandleScriptLogLine,
-                    ct);
-
-                if (exitCode != 0)
+                foreach (var s in allSessions.Where(x => !x.IsAnonymous))
                 {
-                    SetBadge("停止异常", "#FEE2E2", "#991B1B");
-                    AppendLog($"{_currentProfile.StopScript} 返回非零退出码 ({exitCode})，已中止本次安全停机，其余云端实例未强行关闭。", LogLevel.Error);
-                    return false;
-                }
-
-                AppendLog($"[停机明细] 已安全关闭当前模式会话: [{targetSess.Name}] | Endpoint={targetSess.Endpoint} | 硬件={targetSess.Hardware} ({targetSess.Shape})", LogLevel.Success);
-
-                var leftSessions = await SessionGuardService.GetAllActiveSessionsAsync(ct);
-                foreach (var s in leftSessions)
-                {
-                    var ok = await SessionGuardService.StopSessionAsync(
-                        s,
-                        msg => AppendLog(msg, msg.Contains("失败") ? LogLevel.Error : (msg.Contains("已关闭:") ? LogLevel.Success : LogLevel.Info)),
+                    var preCheck = await SessionGuardService.CheckAndStopRemoteServicesAsync(
+                        s.Name,
+                        comfyPort,
+                        telaPort,
+                        msg => AppendLog(msg, LogLevel.Info),
                         ct);
-                    if (!ok) failedCount++;
+                    if (!preCheck.CanSafeStop)
+                    {
+                        SetBadge("停止被阻", "#FEE2E2", "#991B1B");
+                        AppendLog($"[安全停机已中止] {preCheck.BlockingReason}", LogLevel.Error);
+                        return false;
+                    }
                 }
             }
-            else
+
+            var failedCount = 0;
+            foreach (var s in allSessions)
             {
-                foreach (var s in allSessions)
-                {
-                    var ok = await SessionGuardService.StopSessionAsync(
-                        s,
-                        msg => AppendLog(msg, msg.Contains("失败") ? LogLevel.Error : (msg.Contains("已关闭:") ? LogLevel.Success : LogLevel.Info)),
-                        ct);
-                    if (!ok) failedCount++;
-                }
+                var ok = await SessionGuardService.StopSessionAsync(
+                    s,
+                    msg => AppendLog(msg, msg.Contains("失败") ? LogLevel.Error : (msg.Contains("已关闭:") ? LogLevel.Success : LogLevel.Info)),
+                    ct);
+                if (!ok) failedCount++;
             }
 
             var remaining = await SessionGuardService.GetAllActiveSessionsAsync(ct);
@@ -655,7 +853,10 @@ public partial class MainWindow : Window
 
             if (remaining.Count == 0 && failedCount == 0)
             {
-                SetStage(0, "已关闭 Colab 上全部实例。");
+                _activeSessionName = null;
+                StopGpuUptimeClock();
+                VramPillText.Text = "VRAM: --";
+                SetStage(0, "已安全关闭 Colab 上全部实例。");
                 SetBadge("已停止", "#E5E7EB", "#374151");
                 AppendLog($"[停机汇总] 本次关闭 {closedCount} 个云端实例，当前服务端剩余活跃实例: 0 个。", LogLevel.Success);
                 return true;
@@ -752,13 +953,95 @@ public partial class MainWindow : Window
         _isStatusRefreshing = true;
         RefreshStatusButton.IsEnabled = false;
         _statusCts = new CancellationTokenSource();
+        var ct = _statusCts.Token;
+
         try
         {
-            var args = _currentProfile.Kind == LauncherModeKind.TelaStudio ? $"-Port {GetConfiguredPort()}" : "";
             var tag = isAuto ? "[自动状态]" : "[手动状态]";
-            AppendLog($"{tag} 正在查询状态 ({_currentProfile.StatusScript})...", LogLevel.Info);
-            await _statusRunner.RunPowerShellScriptAsync(_workspaceRoot, _currentProfile.StatusScript, args, HandleScriptLogLine, _statusCts.Token);
-            RefreshSessionLabel();
+            AppendLog($"{tag} 正在刷新 CU 用量、云端实例及本地/远端服务状态...", LogLevel.Info);
+
+            // 1. 控制面 API（零 SSH 占用）
+            var colabOut = await SessionGuardService.QueryColabUsageAndSessionsAsync(ct);
+            foreach (var rawLine in colabOut.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                ApplyStatusLineMetrics(rawLine);
+                AppendLog(rawLine, rawLine.Contains("No active sessions", StringComparison.OrdinalIgnoreCase) ? LogLevel.Info : LogLevel.Info);
+            }
+
+            var sessions = await SessionGuardService.GetAllActiveSessionsAsync(ct);
+            var primary = sessions.FirstOrDefault(s => !s.IsAnonymous)?.Name
+                ?? _tunnel.ActiveSession
+                ?? _activeSessionName;
+            if (!string.IsNullOrWhiteSpace(primary))
+            {
+                RefreshSessionLabel(primary);
+            }
+            else if (sessions.Count == 0)
+            {
+                VramPillText.Text = "VRAM: --";
+            }
+
+            if (sessions.Count == 0)
+            {
+                StopGpuUptimeClock();
+            }
+            else
+            {
+                var gpuSess = sessions.FirstOrDefault(s => string.Equals(s.Variant, "GPU", StringComparison.OrdinalIgnoreCase)) ?? sessions[0];
+                await SyncGpuUptimeFromServerAsync(gpuSess, ct);
+            }
+
+            var telaPort = GetTelaPort();
+            var comfyPort = GetComfyPort();
+
+            // 2. 若本地共享隧道正在运行，直接走本地 HTTP 探测（零 SSH 占用，绝不触发 HTTP 429）
+            if (_tunnel.IsTunnelRunning)
+            {
+                var forwards = _tunnel.ActiveForwards;
+                var telaSpec = forwards.FirstOrDefault(f => f.Kind == LauncherModeKind.TelaStudio);
+                var comfySpec = forwards.FirstOrDefault(f => f.Kind == LauncherModeKind.ComfyUI);
+
+                if (telaSpec != null)
+                {
+                    var (telaOk, _) = await _tunnel.ProbeHttpBodyAsync($"http://127.0.0.1:{telaSpec.Port}/", ct);
+                    AppendLog($"[本地隧道探测] Tela-H3-Studio (:{telaSpec.Port}) -> {(telaOk ? "运行正常 (HTTP 200)" : "未响应")}",
+                        telaOk ? LogLevel.Success : LogLevel.Warning);
+                }
+
+                if (comfySpec != null)
+                {
+                    var (comfyOk, statsJson) = await _tunnel.ProbeHttpBodyAsync($"http://127.0.0.1:{comfySpec.Port}/system_stats", ct);
+                    FreeVramButton.IsEnabled = comfyOk;
+                    if (comfyOk && !string.IsNullOrWhiteSpace(statsJson))
+                    {
+                        UpdateVramFromComfyStats(statsJson, comfySpec.Port);
+                    }
+                    else
+                    {
+                        AppendLog($"[本地隧道探测] ComfyUI (:{comfySpec.Port}) -> 未响应", LogLevel.Warning);
+                    }
+                }
+                else
+                {
+                    FreeVramButton.IsEnabled = false;
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(primary) && sessions.Count > 0)
+            {
+                FreeVramButton.IsEnabled = false;
+                var remoteOut = await SessionGuardService.QueryRemoteStatusViaSshAsync(primary, comfyPort, telaPort, ct);
+                foreach (var rawLine in remoteOut.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (!UpdateVramFromNvidiaSmiLine(rawLine))
+                    {
+                        AppendLog(rawLine, LogLevel.Info);
+                    }
+                }
+            }
+            else
+            {
+                FreeVramButton.IsEnabled = false;
+            }
         }
         catch (OperationCanceledException)
         {
@@ -775,6 +1058,66 @@ public partial class MainWindow : Window
             _statusCts?.Dispose();
             _statusCts = null;
         }
+    }
+
+    private void ApplyStatusLineMetrics(string line)
+    {
+        var balMatch = Regex.Match(line, @"Current balance:\s*([0-9.]+)\s*compute units", RegexOptions.IgnoreCase);
+        if (balMatch.Success)
+        {
+            CuPillText.Text = $"CU: {balMatch.Groups[1].Value}";
+        }
+
+        var rateMatch = Regex.Match(line, @"Usage rate:\s*([0-9.]+/hr)", RegexOptions.IgnoreCase);
+        if (rateMatch.Success && CuPillText.Text.StartsWith("CU:", StringComparison.Ordinal))
+        {
+            var baseCu = CuPillText.Text.Split('|')[0].Trim();
+            CuPillText.Text = $"{baseCu} | {rateMatch.Groups[1].Value}";
+        }
+    }
+
+    private void UpdateVramFromComfyStats(string statsJson, int comfyPort)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(statsJson);
+            if (doc.RootElement.TryGetProperty("devices", out var devicesEl) &&
+                devicesEl.ValueKind == JsonValueKind.Array &&
+                devicesEl.GetArrayLength() > 0)
+            {
+                var dev = devicesEl[0];
+                var name = dev.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "GPU" : "GPU";
+                var total = dev.TryGetProperty("vram_total", out var tEl) ? tEl.GetDouble() : 0;
+                var free = dev.TryGetProperty("vram_free", out var fEl) ? fEl.GetDouble() : 0;
+                if (total > 0)
+                {
+                    var usedGiB = Math.Max(0, total - free) / (1024d * 1024d * 1024d);
+                    var totalGiB = total / (1024d * 1024d * 1024d);
+                    VramPillText.Text = $"VRAM: {usedGiB:F1}/{totalGiB:F0}G";
+                    AppendLog($"[本地隧道探测] ComfyUI (:{comfyPort}) 运行正常 | {name} | VRAM {usedGiB:F1}/{totalGiB:F1} GiB", LogLevel.Success);
+                    return;
+                }
+            }
+            AppendLog($"[本地隧道探测] ComfyUI (:{comfyPort}) 运行正常", LogLevel.Success);
+        }
+        catch
+        {
+            AppendLog($"[本地隧道探测] ComfyUI (:{comfyPort}) 运行正常", LogLevel.Success);
+        }
+    }
+
+    private bool UpdateVramFromNvidiaSmiLine(string line)
+    {
+        var m = Regex.Match(line, @"^([^,]+),\s*([0-9.]+)\s*MiB,\s*([0-9.]+)\s*MiB,\s*([0-9.]+)\s*%");
+        if (!m.Success) return false;
+        if (double.TryParse(m.Groups[2].Value, out var usedMiB) && double.TryParse(m.Groups[3].Value, out var totalMiB) && totalMiB > 0)
+        {
+            var usedGiB = usedMiB / 1024d;
+            var totalGiB = totalMiB / 1024d;
+            VramPillText.Text = $"VRAM: {usedGiB:F1}/{totalGiB:F0}G";
+        }
+        AppendLog($"[远端 GPU] {line}", LogLevel.Success);
+        return true;
     }
 
     private async void OnCheckInstancesClick(object sender, RoutedEventArgs e)
@@ -850,10 +1193,61 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnOpenWebClick(object sender, RoutedEventArgs e)
+    private void OnOpenTelaClick(object sender, RoutedEventArgs e)
     {
-        var port = GetConfiguredPort();
+        var port = GetTelaPort();
         OpenBrowserForUrl($"http://127.0.0.1:{port}");
+    }
+
+    private void OnOpenComfyClick(object sender, RoutedEventArgs e)
+    {
+        var port = GetComfyPort();
+        OpenBrowserForUrl($"http://127.0.0.1:{port}");
+    }
+
+    private async void OnFreeVramClick(object sender, RoutedEventArgs e)
+    {
+        var comfySpec = _tunnel.ActiveForwards.FirstOrDefault(f => f.Kind == LauncherModeKind.ComfyUI);
+        var comfyPort = comfySpec?.Port ?? GetComfyPort();
+        if (!_tunnel.IsTunnelRunning || comfySpec == null)
+        {
+            AppendLog("[释放显存] ComfyUI 本地 SSH 隧道尚未运行，请先启动服务。", LogLevel.Warning);
+            return;
+        }
+
+        FreeVramButton.IsEnabled = false;
+        AppendLog($"[释放显存] 正在调用 http://127.0.0.1:{comfyPort}/free 卸载 ComfyUI 常驻模型显存...", LogLevel.Info);
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var (ok, err) = await _tunnel.PostJsonAsync(
+                $"http://127.0.0.1:{comfyPort}/free",
+                "{\"unload_models\":true,\"free_memory\":true}",
+                cts.Token);
+
+            if (!ok)
+            {
+                AppendLog($"[释放显存] 请求失败: {err}", LogLevel.Error);
+                return;
+            }
+
+            await Task.Delay(800, cts.Token);
+            var (statsOk, statsJson) = await _tunnel.ProbeHttpBodyAsync($"http://127.0.0.1:{comfyPort}/system_stats", cts.Token);
+            if (statsOk && !string.IsNullOrWhiteSpace(statsJson))
+            {
+                UpdateVramFromComfyStats(statsJson, comfyPort);
+            }
+            AppendLog("[释放显存] 已完成 ComfyUI 模型显存卸载，现在可以安全切换至 Tela-H3-Studio 进行视频渲染。", LogLevel.Success);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[释放显存] 异常: {ex.Message}", LogLevel.Error);
+        }
+        finally
+        {
+            FreeVramButton.IsEnabled = _tunnel.IsTunnelRunning &&
+                _tunnel.ActiveForwards.Any(f => f.Kind == LauncherModeKind.ComfyUI);
+        }
     }
 
     private void InitializeChromeProfiles()
@@ -1079,6 +1473,10 @@ public partial class MainWindow : Window
             else if (line.Contains("复用已有", StringComparison.Ordinal) || line.Contains("成功申请", StringComparison.Ordinal))
             {
                 SetStage(2, "GPU 实例已就绪。");
+                if (line.Contains("成功申请", StringComparison.Ordinal))
+                {
+                    StartGpuUptimeClock(DateTimeOffset.UtcNow);
+                }
             }
             else if (line.Contains("同步部署脚本", StringComparison.Ordinal) || line.Contains("同步 Tela 部署脚本", StringComparison.Ordinal) ||
                      line.Contains("安装 ComfyUI", StringComparison.Ordinal) || line.Contains("安装/更新 tela", StringComparison.Ordinal))
@@ -1124,6 +1522,7 @@ public partial class MainWindow : Window
             {
                 AppendLog($"SSH 隧道已自动重连恢复 ({sessionName})，可直接刷新浏览器使用。", LogLevel.Success);
                 SetBadge("运行中", "#D1FAE5", "#065F46");
+                _ = RefreshStatusAsync(isAuto: true);
             }
         });
     }
@@ -1135,6 +1534,7 @@ public partial class MainWindow : Window
             if (!_isWorkflowRunning)
             {
                 _statusRefreshTimer.Stop();
+                FreeVramButton.IsEnabled = false;
                 AppendLog($"SSH 隧道已断开 (exit={exitCode}, session={sessionName ?? "--"})。", LogLevel.Warning);
                 SetBadge("隧道已断开", "#FEF3C7", "#92400E");
             }
@@ -1144,9 +1544,11 @@ public partial class MainWindow : Window
     private void SetRunningState(bool running)
     {
         _isWorkflowRunning = running;
-        ModeComboBox.IsEnabled = !running;
+        EnableTelaCheckBox.IsEnabled = !running;
+        EnableComfyCheckBox.IsEnabled = !running;
+        TelaPortTextBox.IsEnabled = !running;
+        ComfyPortTextBox.IsEnabled = !running;
         GpuComboBox.IsEnabled = !running;
-        PortTextBox.IsEnabled = !running;
         StartButton.IsEnabled = !running;
         StopButton.IsEnabled = !running;
         ForceStopButton.IsEnabled = !running;
@@ -1426,12 +1828,71 @@ public partial class MainWindow : Window
         }
 
         StopAutoRefreshTimer();
+        _uptimeTimer.Stop();
         _tunnel.Dispose();
         if (_trayIcon != null)
         {
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
             _trayIcon = null;
+        }
+    }
+
+    private void StartGpuUptimeClock(DateTimeOffset startUtc, string? endpoint = null)
+    {
+        _gpuAllocatedUtc = startUtc;
+        if (!string.IsNullOrWhiteSpace(endpoint))
+        {
+            _uptimeSessionEndpoint = endpoint;
+        }
+        UpdateUptimeText();
+        _uptimeTimer.Start();
+    }
+
+    private void StopGpuUptimeClock()
+    {
+        _uptimeTimer.Stop();
+        _gpuAllocatedUtc = null;
+        _uptimeSessionEndpoint = null;
+        UptimeBadge.Visibility = Visibility.Collapsed;
+    }
+
+    private void UpdateUptimeText()
+    {
+        if (!_gpuAllocatedUtc.HasValue)
+        {
+            UptimeBadge.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var elapsed = DateTimeOffset.UtcNow - _gpuAllocatedUtc.Value;
+        if (elapsed < TimeSpan.Zero)
+        {
+            elapsed = TimeSpan.Zero;
+        }
+        UptimeText.Text = $"已运行 {(int)elapsed.TotalHours:D2}:{elapsed.Minutes:D2}:{elapsed.Seconds:D2}";
+        UptimeBadge.Visibility = Visibility.Visible;
+    }
+
+    private async Task SyncGpuUptimeFromServerAsync(ActiveColabSession? session, CancellationToken ct)
+    {
+        if (session == null)
+        {
+            StopGpuUptimeClock();
+            return;
+        }
+        if (_gpuAllocatedUtc.HasValue && string.Equals(_uptimeSessionEndpoint, session.Endpoint, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var createdUtc = await SessionGuardService.QuerySessionCreatedUtcAsync(session.Endpoint, ct);
+        if (createdUtc.HasValue)
+        {
+            StartGpuUptimeClock(createdUtc.Value, session.Endpoint);
+        }
+        else if (_gpuAllocatedUtc.HasValue)
+        {
+            _uptimeSessionEndpoint = session.Endpoint;
         }
     }
 }

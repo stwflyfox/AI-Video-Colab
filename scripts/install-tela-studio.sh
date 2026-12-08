@@ -5,7 +5,12 @@ set -euo pipefail
 # on local SSD (/content/Tela-H3-Studio) with Drive-backed outputs & configs.
 
 TELA_DIR="${TELA_DIR:-/content/Tela-H3-Studio}"
-TELA_ENGINE_TAG="${TELA_ENGINE_TAG:-v0.4.27}"
+TELA_CFG="${TELA_CFG:-/content/tela-configs/tela-versions.json}"
+if [[ -z "${TELA_ENGINE_TAG:-}" ]] && [[ -f "$TELA_CFG" ]]; then
+  TELA_ENGINE_TAG="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],"r",encoding="utf-8")); print(d.get("tela",{}).get("engine_tag",""))' "$TELA_CFG" 2>/dev/null || true)"
+fi
+TELA_ENGINE_TAG="${TELA_ENGINE_TAG:-v0.5.1}"
+EXPECTED_VER="${TELA_ENGINE_TAG#v}"
 STUDIO_REPO="${STUDIO_REPO:-https://github.com/panxxpan/Tela-H3-Studio.git}"
 STUDIO_BRANCH="${STUDIO_BRANCH:-main}"
 AI_STUDIO="${AI_STUDIO:-/content/drive/MyDrive/AI-Studio}"
@@ -29,8 +34,15 @@ else
   git -C "${TELA_DIR}" pull --ff-only origin "${STUDIO_BRANCH}" || true
 fi
 
-# Install tela native C++/CUDA binary release into ${TELA_DIR}/bin
-if [[ ! -x "${TELA_DIR}/bin/tela" ]] || ! "${TELA_DIR}/bin/tela" --version 2>/dev/null | grep -q "${TELA_ENGINE_TAG#v}"; then
+# Install/upgrade tela native C++/CUDA binary release into ${TELA_DIR}/bin & ${TELA_DIR}/lib
+NEED_ENGINE=0
+if [[ ! -x "${TELA_DIR}/bin/tela" ]] || ! "${TELA_DIR}/bin/tela" --version 2>/dev/null | grep -q "${EXPECTED_VER}"; then
+  NEED_ENGINE=1
+elif [[ ! -f "${TELA_DIR}/bin/libtela_w4a4-linux-x86_64.so" ]] && [[ ! -f "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so" ]]; then
+  NEED_ENGINE=1
+fi
+
+if [[ "$NEED_ENGINE" == "1" ]]; then
   echo "[INFO] Downloading tela ${TELA_ENGINE_TAG} Linux x86_64 release..."
   TMP_TELA="/tmp/tela-release-${TELA_ENGINE_TAG}"
   rm -rf "$TMP_TELA"
@@ -38,15 +50,32 @@ if [[ ! -x "${TELA_DIR}/bin/tela" ]] || ! "${TELA_DIR}/bin/tela" --version 2>/de
   TAR_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/tela-linux-x86_64.tar.gz"
   SHA_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/SHA256SUMS.txt"
   curl -fsSL "$TAR_URL" -o "${TMP_TELA}/tela-linux-x86_64.tar.gz"
-  if curl -fsSL "$SHA_URL" -o "${TMP_TELA}/SHA256SUMS.txt" 2>/dev/null; then
-    (cd "$TMP_TELA" && grep "tela-linux-x86_64.tar.gz" SHA256SUMS.txt | sha256sum -c -)
-  fi
+  curl -fsSL "$SHA_URL" -o "${TMP_TELA}/SHA256SUMS.txt"
+  (cd "$TMP_TELA" && grep "tela-linux-x86_64.tar.gz" SHA256SUMS.txt | sha256sum -c -)
+
+  # Remove any stale old-ABI libtela_w4a4 before extracting new engine
+  rm -f "${TELA_DIR}/bin/libtela_w4a4-linux-x86_64.so" "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so"
   tar -xzf "${TMP_TELA}/tela-linux-x86_64.tar.gz" -C "${TELA_DIR}"
-  # Also ensure libtela_w4a4-linux-x86_64.so is present if distributed separately
-  if [[ ! -f "${TELA_DIR}/bin/libtela_w4a4-linux-x86_64.so" ]] && [[ ! -f "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so" ]]; then
+
+  SO_INSTALLED=0
+  EXPECTED_SO_SHA=$(grep "libtela_w4a4-linux-x86_64.so" "${TMP_TELA}/SHA256SUMS.txt" 2>/dev/null | awk '{print $1}' | head -n 1 || true)
+  for candidate in "${TELA_DIR}/bin/libtela_w4a4-linux-x86_64.so" "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so"; do
+    if [[ -f "$candidate" ]]; then
+      if [[ -z "$EXPECTED_SO_SHA" ]] || [[ "$(sha256sum "$candidate" | awk '{print $1}')" == "$EXPECTED_SO_SHA" ]]; then
+        SO_INSTALLED=1
+        break
+      fi
+    fi
+  done
+  if [[ "$SO_INSTALLED" != "1" ]]; then
+    echo "[INFO] Downloading & verifying libtela_w4a4-linux-x86_64.so (${TELA_ENGINE_TAG})..."
     SO_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/libtela_w4a4-linux-x86_64.so"
+    curl -fsSL "$SO_URL" -o "${TMP_TELA}/libtela_w4a4-linux-x86_64.so"
+    if grep -q "libtela_w4a4-linux-x86_64.so" "${TMP_TELA}/SHA256SUMS.txt"; then
+      (cd "$TMP_TELA" && grep "libtela_w4a4-linux-x86_64.so" SHA256SUMS.txt | sha256sum -c -)
+    fi
     mkdir -p "${TELA_DIR}/lib"
-    curl -fsSL "$SO_URL" -o "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so" || true
+    mv -f "${TMP_TELA}/libtela_w4a4-linux-x86_64.so" "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so"
   fi
   rm -rf "$TMP_TELA"
 fi
@@ -54,6 +83,10 @@ fi
 chmod +x "${TELA_DIR}/bin/tela"
 ln -sf "${TELA_DIR}/bin/tela" /usr/local/bin/tela
 "${TELA_DIR}/bin/tela" --version
+if ! "${TELA_DIR}/bin/tela" --version 2>/dev/null | grep -q "${EXPECTED_VER}"; then
+  echo "[ERROR] Expected tela ${EXPECTED_VER}, got: $("${TELA_DIR}/bin/tela" --version 2>&1 || true)" >&2
+  exit 1
+fi
 
 # Create dedicated Python venv for Tela-H3-Studio web backend
 if [[ ! -d "${TELA_DIR}/.venv" ]]; then

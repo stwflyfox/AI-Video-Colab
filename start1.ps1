@@ -1,6 +1,6 @@
 ﻿param(
     [int]$Port = 17860,
-    [ValidateSet("Auto", "HighTier", "LowTier", "G4", "A100-HighMem", "A100-Std", "L4")][string]$Gpu = "Auto",
+    [ValidateSet("Auto", "G4", "L4")][string]$Gpu = "Auto",
     [int]$RetryIntervalSeconds = 10,
     [bool]$ConfirmBilling = $true,
     [bool]$AcceptH3License = $true,
@@ -35,23 +35,16 @@ if ($sessRes.ExitCode -ne 0) {
 }
 
 $hasG4      = $sessRes.Output -match '\btela-g4\b'
-$hasA100Hm  = $sessRes.Output -match '\b(tela-a100-hm|tela-a100)\b'
-$a100HmName = if ($hasA100Hm) { $Matches[1] } else { $null }
-$hasA100Std = $sessRes.Output -match '\btela-a100-std\b'
 $hasL4      = $sessRes.Output -match '\btela-l4\b'
 
 $targetSession = if ($ReuseSession) {
     $ReuseSession
 } else {
     switch ($Gpu) {
-        "HighTier"     { if ($hasG4) { "tela-g4" } elseif ($a100HmName) { $a100HmName } }
-        "LowTier"      { if ($hasA100Std) { "tela-a100-std" } elseif ($hasL4) { "tela-l4" } }
-        "G4"           { if ($hasG4) { "tela-g4" } }
-        "A100-HighMem" { $a100HmName }
-        "A100-Std"     { if ($hasA100Std) { "tela-a100-std" } }
-        "L4"           { if ($hasL4) { "tela-l4" } }
+        "G4" { if ($hasG4) { "tela-g4" } }
+        "L4" { if ($hasL4) { "tela-l4" } }
         default {
-            if ($hasG4) { "tela-g4" } elseif ($a100HmName) { $a100HmName } elseif ($hasA100Std) { "tela-a100-std" } elseif ($hasL4) { "tela-l4" }
+            if ($hasG4) { "tela-g4" } elseif ($hasL4) { "tela-l4" }
         }
     }
 }
@@ -62,34 +55,17 @@ if (-not $targetSession) {
     }
 
     $candidates = switch ($Gpu) {
-        "HighTier" {
-            @(
-                @{ Session = "tela-g4";      Args = "--gpu G4";              Label = "G4" },
-                @{ Session = "tela-a100-hm"; Args = "--gpu A100 --high-mem"; Label = "A100高内存" }
-            )
-        }
-        "LowTier" {
-            @(
-                @{ Session = "tela-a100-std"; Args = "--gpu A100"; Label = "A100标准版" },
-                @{ Session = "tela-l4";       Args = "--gpu L4";   Label = "L4" }
-            )
-        }
-        "G4"           { @(@{ Session = "tela-g4";       Args = "--gpu G4";              Label = "G4" }) }
-        "A100-HighMem" { @(@{ Session = "tela-a100-hm";  Args = "--gpu A100 --high-mem"; Label = "A100高内存" }) }
-        "A100-Std"     { @(@{ Session = "tela-a100-std"; Args = "--gpu A100";            Label = "A100标准版" }) }
-        "L4"           { @(@{ Session = "tela-l4";       Args = "--gpu L4";              Label = "L4" }) }
+        "G4" { @(@{ Session = "tela-g4"; Args = "--gpu G4"; Label = "G4" }) }
+        "L4" { @(@{ Session = "tela-l4"; Args = "--gpu L4"; Label = "L4" }) }
         default {
             @(
-                @{ Session = "tela-g4";       Args = "--gpu G4";              Label = "G4" },
-                @{ Session = "tela-a100-hm";  Args = "--gpu A100 --high-mem"; Label = "A100高内存" },
-                @{ Session = "tela-a100-std"; Args = "--gpu A100";            Label = "A100标准版" },
-                @{ Session = "tela-l4";       Args = "--gpu L4";              Label = "L4" }
+                @{ Session = "tela-g4"; Args = "--gpu G4"; Label = "G4" },
+                @{ Session = "tela-l4"; Args = "--gpu L4"; Label = "L4" }
             )
         }
     }
 
     $allowedNames = @($candidates | ForEach-Object { $_.Session })
-    if ($allowedNames -contains "tela-a100-hm") { $allowedNames += "tela-a100" }
     $allowedPattern = '\b(' + (($allowedNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b'
 
     $attempt = 0
@@ -130,6 +106,11 @@ if (-not $targetSession) {
 } else {
     Set-TelaActiveSession $targetSession
     Write-Host "[1/5] 复用已有 Tela 会话 $targetSession" -ForegroundColor Green
+}
+
+$cuAfter = Invoke-WslBash "$script:ColabBin usage" -AllowFailure
+if ($cuAfter.ExitCode -eq 0 -and $cuAfter.Output) {
+    Write-Host $cuAfter.Output
 }
 
 # 2. Check Drive mount (popup + Chrome auto-open + retry safeguard)
@@ -213,19 +194,30 @@ $script:ColabBin drivemount -s $targetSession /content/drive
 Write-Host "[3/5] 同步 Tela 部署脚本并检查远端环境..." -ForegroundColor Yellow
 Upload-TelaConfigsAndScripts -Session $targetSession
 
+$telaCfgPath = Join-Path $PSScriptRoot "configs\tela-versions.json"
+$expectedTelaTag = "v0.5.1"
+if (Test-Path $telaCfgPath) {
+    try {
+        $tCfg = Get-Content $telaCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($tCfg.tela.engine_tag) { $expectedTelaTag = [string]$tCfg.tela.engine_tag }
+    } catch {}
+}
+$expectedTelaVer = $expectedTelaTag.TrimStart('v')
+
 $needInstall = [bool]$ForceDeploy
 if (-not $needInstall) {
-    $envCheck = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'test -f /content/Tela-H3-Studio/run_tela.py -a -x /content/Tela-H3-Studio/bin/tela -a -d /content/Tela-H3-Studio/.venv && echo TELA_READY || echo TELA_NOT_READY'"
+    $envCheckCmd = "test -f /content/Tela-H3-Studio/run_tela.py -a -x /content/Tela-H3-Studio/bin/tela -a -d /content/Tela-H3-Studio/.venv && (/content/Tela-H3-Studio/bin/tela --version 2>/dev/null | grep -q '$expectedTelaVer') && (test -f /content/Tela-H3-Studio/lib/libtela_w4a4-linux-x86_64.so -o -f /content/Tela-H3-Studio/bin/libtela_w4a4-linux-x86_64.so) && echo TELA_READY || echo TELA_NOT_READY"
+    $envCheck = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- '$envCheckCmd'"
     if ($envCheck.Output -notmatch 'TELA_READY') {
         $needInstall = $true
     }
 }
 
 if ($needInstall) {
-    Write-Host "[3/5] 安装/更新 tela v0.4.27 引擎与 Tela-H3-Studio 中文版..." -ForegroundColor Yellow
-    Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'bash /content/tela-scripts/install-tela-studio.sh'" -Stream | Out-Null
+    Write-Host "[3/5] 安装/更新 tela $expectedTelaTag 引擎与 Tela-H3-Studio 中文版..." -ForegroundColor Yellow
+    Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'TELA_ENGINE_TAG=$expectedTelaTag bash /content/tela-scripts/install-tela-studio.sh'" -Stream | Out-Null
 } else {
-    Write-Host "[3/5] Tela-H3-Studio 已就绪，跳过重复安装。" -ForegroundColor Green
+    Write-Host "[3/5] Tela-H3-Studio ($expectedTelaTag) 已就绪，跳过重复安装。" -ForegroundColor Green
 }
 
 if (-not $SkipModels) {
@@ -241,7 +233,7 @@ if (-not $SkipModels) {
 # 4. Warm local SSD cache by GPU VRAM tier & start Tela-H3-Studio
 if (-not $NoWarmCache) {
     $ref2vaFlag = if ($CacheRef2VA) { "true" } else { "false" }
-    Write-Host "[5/5] 按当前 GPU 显存分档预热 Tela 核心权重到本地高速盘 (/content/tela-model-cache)..." -ForegroundColor Yellow
+    Write-Host "[5/5] 按当前 GPU 显存分档预热 Tela 核心权重到本地高速盘 (/content/model-cache/models)..." -ForegroundColor Yellow
     Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'CACHE_REF2VA=$ref2vaFlag bash /content/tela-scripts/warm-tela-cache.sh'" -Stream | Out-Null
 } else {
     $noWarmCmd = @'

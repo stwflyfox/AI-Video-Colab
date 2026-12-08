@@ -50,10 +50,13 @@ if ($preRes.ExitCode -ne 0) {
     $stopCmd = @'
 pkill -f "run_tela\.py|studio\.app" || true
 sleep 1
+if [ -x /content/tela-scripts/sync-tela-cache-to-drive.sh ]; then
+  bash /content/tela-scripts/sync-tela-cache-to-drive.sh || true
+fi
 sync
 '@ -replace "`r`n", "`n"
     $b64Stop = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($stopCmd))
-    Invoke-WslBash "$script:ColabBin ssh -s $script:TelaSessionName -- 'echo $b64Stop | base64 -d | bash'" -AllowFailure | Out-Null
+    Invoke-WslBash "$script:ColabBin ssh -s $script:TelaSessionName -- 'echo $b64Stop | base64 -d | bash'" -Stream -AllowFailure | Out-Null
 }
 
 Write-Host "正在释放会话 $script:TelaSessionName（仅操作 Tela 会话）..." -ForegroundColor Yellow

@@ -1,6 +1,6 @@
 ﻿param(
     [bool]$ConfirmBilling = $true,
-    [ValidateSet("Auto", "G4", "A100-HighMem", "A100-Std")][string]$Gpu = "Auto",
+    [ValidateSet("Auto", "HighTier", "G4", "A100-HighMem", "A100-Std")][string]$Gpu = "Auto",
     [int]$RetryIntervalSeconds = 10,
     [bool]$AcceptH3License = $true,
     [switch]$IncludeOptionalModels,
@@ -30,6 +30,7 @@ $reusable = if ($ReuseSession) {
     $ReuseSession
 } else {
     switch ($Gpu) {
+        "HighTier"     { if ($hasG4) { "h3-g4" } elseif ($a100HmName) { $a100HmName } }
         "G4"           { if ($hasG4) { "h3-g4" } }
         "A100-HighMem" { $a100HmName }
         "A100-Std"     { if ($hasA100Std) { "h3-a100-std" } }
@@ -49,6 +50,12 @@ if ($reusable) {
     }
 
     $candidates = switch ($Gpu) {
+        "HighTier" {
+            @(
+                @{ Session = "h3-g4";      Args = "--gpu G4";              Label = "G4" },
+                @{ Session = "h3-a100-hm"; Args = "--gpu A100 --high-mem"; Label = "A100高内存" }
+            )
+        }
         "G4"           { @(@{ Session = "h3-g4";       Args = "--gpu G4";              Label = "G4" }) }
         "A100-HighMem" { @(@{ Session = "h3-a100-hm";  Args = "--gpu A100 --high-mem"; Label = "A100高内存" }) }
         "A100-Std"     { @(@{ Session = "h3-a100-std"; Args = "--gpu A100";            Label = "A100标准版" }) }
@@ -61,6 +68,10 @@ if ($reusable) {
         }
     }
 
+    $allowedNames = @($candidates | ForEach-Object { $_.Session })
+    if ($allowedNames -contains "h3-a100-hm") { $allowedNames += "h3-a100" }
+    $allowedPattern = '\b(' + (($allowedNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b'
+
     $attempt = 0
     $allocated = $false
     while (-not $allocated) {
@@ -68,7 +79,7 @@ if ($reusable) {
             # Re-check server sessions before each attempt to avoid duplicate allocation after timeout
             $chkSess = Invoke-WslBash "$script:ColabBin sessions" -AllowFailure
             if ($chkSess.ExitCode -eq 0) {
-                if ($chkSess.Output -match '\b(h3-g4|h3-a100-hm|h3-a100|h3-a100-std)\b') {
+                if ($chkSess.Output -match $allowedPattern) {
                     $targetSession = $Matches[1]
                     Set-ActiveSession $targetSession
                     Write-Host "[1/7] 检测到会话 $targetSession 已在服务端就绪，直接复用。" -ForegroundColor Green
@@ -99,6 +110,11 @@ if ($reusable) {
             Start-Sleep -Seconds $RetryIntervalSeconds
         }
     }
+}
+
+$cuAfter = Invoke-WslBash "$script:ColabBin usage" -AllowFailure
+if ($cuAfter.ExitCode -eq 0 -and $cuAfter.Output) {
+    Write-Host $cuAfter.Output
 }
 
 # 2. Check Drive mount (must be mounted interactively if not already mounted)

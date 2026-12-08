@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "verified_date": "2026-12-06",
+  "verified_date": "2026-12-08",
   "colab": {
     "session_name": "tela-l4",
     "gpu": "L4",
@@ -9,7 +9,7 @@
   },
   "tela": {
     "engine_repo": "https://github.com/sfumato-ai/tela.git",
-    "engine_tag": "v0.4.27",
+    "engine_tag": "v0.5.1",
     "studio_repo": "https://github.com/panxxpan/Tela-H3-Studio.git",
     "studio_branch": "main",
     "install_dir": "/content/Tela-H3-Studio",
@@ -24,6 +24,14 @@
       "target_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
       "min_bytes": 26000000000,
       "required": true
+    },
+    "qwen3vl_int4": {
+      "repo_id": "sfumato-ai/MiniMax-H3-INT4",
+      "rfilename": "text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors",
+      "target_subdir": "text_encoders",
+      "target_name": "qwen3vl_32b_minimax_h3_int4.safetensors",
+      "min_bytes": 13000000000,
+      "required": false
     },
     "dit_fl2va_int4": {
       "repo_id": "sfumato-ai/MiniMax-H3-INT4",
