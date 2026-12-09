@@ -195,7 +195,7 @@ Write-Host "[3/5] 同步 Tela 部署脚本并检查远端环境..." -ForegroundC
 Upload-TelaConfigsAndScripts -Session $targetSession
 
 $telaCfgPath = Join-Path $PSScriptRoot "configs\tela-versions.json"
-$expectedTelaTag = "v0.5.1"
+$expectedTelaTag = "v0.5.18"
 if (Test-Path $telaCfgPath) {
     try {
         $tCfg = Get-Content $telaCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -222,7 +222,7 @@ if ($needInstall) {
 
 if (-not $SkipModels) {
     if ($AcceptH3License) {
-        Write-Host "[4/5] 校验并按需补齐 Tela + L4 H3 权重（复用 Drive 存量，跳过已有文件）..." -ForegroundColor Yellow
+        Write-Host "[4/5] 按当前显卡分档校验并按需补齐 Tela H3 权重（L4=INT4 / G4=INT8，复用 Drive 存量）..." -ForegroundColor Yellow
         $optFlag = if ($IncludeOptionalModels) { "true" } else { "false" }
         Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'H3_LICENSE_ACCEPTED=true INCLUDE_OPTIONAL=$optFlag bash /content/tela-scripts/download-tela-models.sh'" -Stream | Out-Null
     } else {
@@ -230,23 +230,14 @@ if (-not $SkipModels) {
     }
 }
 
-# 4. Warm local SSD cache by GPU VRAM tier & start Tela-H3-Studio
+# 4. Warm local SSD cache by GPU VRAM tier & build Tela tier view (L4=INT4 / G4=INT8)
 if (-not $NoWarmCache) {
     $ref2vaFlag = if ($CacheRef2VA) { "true" } else { "false" }
-    Write-Host "[5/5] 按当前 GPU 显存分档预热 Tela 核心权重到本地高速盘 (/content/model-cache/models)..." -ForegroundColor Yellow
+    Write-Host "[5/5] 按当前 GPU 显存分档预热 Tela 核心权重（L4=INT4 / G4=INT8）..." -ForegroundColor Yellow
     Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'CACHE_REF2VA=$ref2vaFlag bash /content/tela-scripts/warm-tela-cache.sh'" -Stream | Out-Null
 } else {
-    $noWarmCmd = @'
-/content/Tela-H3-Studio/.venv/bin/python - << 'PYEOF'
-import json
-p = "/content/Tela-H3-Studio/studio_config.json"
-d = json.load(open(p, "r", encoding="utf-8"))
-d["models_dir"] = "/content/drive/MyDrive/AI-Studio/models"
-json.dump(d, open(p, "w", encoding="utf-8"), indent=2)
-PYEOF
-'@ -replace "`r`n", "`n"
-    $b64NoWarm = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($noWarmCmd))
-    Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'echo $b64NoWarm | base64 -d | bash'" -AllowFailure | Out-Null
+    Write-Host "[5/5] 跳过本地缓存拷贝，按当前 GPU 显存分档配置 Tela 模型视图（L4=INT4 / G4=INT8）..." -ForegroundColor Yellow
+    Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'NO_COPY=true bash /content/tela-scripts/warm-tela-cache.sh'" -Stream | Out-Null
 }
 
 Write-Host "`n=== 启动 Tela-H3-Studio 中文创作中台 ($targetSession) ===" -ForegroundColor Cyan

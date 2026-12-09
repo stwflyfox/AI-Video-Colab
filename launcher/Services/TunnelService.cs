@@ -8,7 +8,7 @@ namespace AiVideoLauncher.Services;
 public sealed class TunnelService : IDisposable
 {
     private readonly object _sync = new();
-    private readonly HttpClient _http = new(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(3) };
+    private readonly HttpClient _http = new(new HttpClientHandler { UseProxy = false }) { Timeout = Timeout.InfiniteTimeSpan };
     private Process? _tunnelProc;
     private string? _activeSession;
     private IReadOnlyList<PortForwardSpec> _activeForwards = Array.Empty<PortForwardSpec>();
@@ -233,14 +233,16 @@ public sealed class TunnelService : IDisposable
         }
     }
 
-    public async Task<(bool Ok, string? Body)> ProbeHttpBodyAsync(string url, CancellationToken ct)
+    public async Task<(bool Ok, string? Body)> ProbeHttpBodyAsync(string url, CancellationToken ct, TimeSpan? timeout = null)
     {
         try
         {
-            using var resp = await _http.GetAsync(url, ct);
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(timeout ?? TimeSpan.FromSeconds(3));
+            using var resp = await _http.GetAsync(url, reqCts.Token);
             if ((int)resp.StatusCode is >= 200 and < 400)
             {
-                var body = await resp.Content.ReadAsStringAsync(ct);
+                var body = await resp.Content.ReadAsStringAsync(reqCts.Token);
                 return (true, body);
             }
             return (false, null);
@@ -259,13 +261,15 @@ public sealed class TunnelService : IDisposable
     {
         try
         {
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(TimeSpan.FromSeconds(10));
             using var content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync(url, content, ct);
+            using var resp = await _http.PostAsync(url, content, reqCts.Token);
             if ((int)resp.StatusCode is >= 200 and < 400)
             {
                 return (true, string.Empty);
             }
-            var body = await resp.Content.ReadAsStringAsync(ct);
+            var body = await resp.Content.ReadAsStringAsync(reqCts.Token);
             return (false, $"HTTP {(int)resp.StatusCode}: {body}");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -290,7 +294,9 @@ public sealed class TunnelService : IDisposable
 
             try
             {
-                using var resp = await _http.GetAsync(healthUrl, ct);
+                using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                reqCts.CancelAfter(TimeSpan.FromSeconds(3));
+                using var resp = await _http.GetAsync(healthUrl, reqCts.Token);
                 if ((int)resp.StatusCode >= 200 && (int)resp.StatusCode < 400)
                 {
                     return true;

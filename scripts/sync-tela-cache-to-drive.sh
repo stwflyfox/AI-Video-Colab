@@ -19,17 +19,57 @@ if [[ ! -x "$VENV_PY" ]]; then
   VENV_PY="python3"
 fi
 
-"$VENV_PY" - "$DRIVE_MODELS" << 'PYEOF'
+"$VENV_PY" - "$DRIVE_MODELS" "$TELA_DIR" "${AI_STUDIO}/Tela-Studio/config" << 'PYEOF'
 import json
 import os
 import shutil
 import struct
 import sys
+from pathlib import Path
 
 drive_models = sys.argv[1]
+tela_dir = Path(sys.argv[2])
+drive_cfg_dir = Path(sys.argv[3])
 cache_roots = ["/content/model-cache/models", "/content/tela-model-cache"]
 subdirs = ("diffusion_models", "text_encoders", "vae", "loras")
 min_bytes = 1024 * 1024  # Ignore < 1MB non-model artifacts
+
+# 0. Safeguard: persist any Tela JSON config files back to Drive if local symlink was broken
+drive_cfg_dir.mkdir(parents=True, exist_ok=True)
+cfg_synced = 0
+for cfg_name in ("studio_config.json", "studio_recipes.json", "studio_prompts.json", "studio_task_history.json"):
+    local_cfg = tela_dir / cfg_name
+    drive_cfg = drive_cfg_dir / cfg_name
+    if local_cfg.is_file() and not local_cfg.is_symlink():
+        try:
+            local_data = json.loads(local_cfg.read_text(encoding="utf-8"))
+            if cfg_name == "studio_config.json" and isinstance(local_data, dict):
+                merged = {}
+                if drive_cfg.is_file():
+                    try:
+                        old_drive = json.loads(drive_cfg.read_text(encoding="utf-8"))
+                        if isinstance(old_drive, dict):
+                            merged.update(old_drive)
+                    except Exception:
+                        pass
+                for k, v in local_data.items():
+                    if k == "llm_api_key" and not str(v or "").strip() and str(merged.get(k) or "").strip():
+                        continue
+                    merged[k] = v
+                out_data = merged
+            else:
+                out_data = local_data
+            part = drive_cfg.with_suffix(".json.part")
+            part.write_text(json.dumps(out_data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(part, drive_cfg)
+            local_cfg.unlink()
+            local_cfg.symlink_to(drive_cfg)
+            cfg_synced += 1
+            print(f"[SYNC->DRIVE] 已回写保存 Tela 配置: {cfg_name}", flush=True)
+        except Exception as e:
+            print(f"[SYNC->DRIVE WARN] Failed syncing config {cfg_name}: {e}", flush=True)
+if cfg_synced == 0:
+    print("[SYNC->DRIVE] Tela 配置文件已通过 Drive 持久化，无需额外回写。", flush=True)
 
 def verify_safetensors(path):
     try:

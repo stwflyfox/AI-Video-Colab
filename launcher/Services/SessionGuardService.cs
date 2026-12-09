@@ -336,12 +336,12 @@ public static class SessionGuardService
             return new RemotePreStopCheckResult(false, $"检测到 Drive 上仍有未完成的 .part 临时文件 ({partsLine.Trim()})，请确认同步完成后再停止，或使用【强制停止】。", checkOut);
         }
 
-        onLog($"[安全停机] 会话 [{sessionName}] 队列与 Drive 同步均空闲，正在优雅结束远端服务并回写新下载模型到 Drive...");
+        onLog($"[安全停机] 会话 [{sessionName}] 队列与 Drive 同步均空闲，正在优雅结束远端服务并回写新下载模型及配置到 Drive...");
         var stopCmd =
             "pkill -f \"python.*main\\.py\" 2>/dev/null || true\n" +
             "pkill -f \"run_tela\\.py|studio\\.app\" 2>/dev/null || true\n" +
             "sleep 1\n" +
-            "if [ -x /content/tela-scripts/sync-tela-cache-to-drive.sh ]; then\n" +
+            "if [ -f /content/tela-scripts/sync-tela-cache-to-drive.sh ]; then\n" +
             "  bash /content/tela-scripts/sync-tela-cache-to-drive.sh || true\n" +
             "fi\n" +
             "sync\n";

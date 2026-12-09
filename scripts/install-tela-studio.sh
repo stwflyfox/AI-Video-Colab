@@ -9,7 +9,10 @@ TELA_CFG="${TELA_CFG:-/content/tela-configs/tela-versions.json}"
 if [[ -z "${TELA_ENGINE_TAG:-}" ]] && [[ -f "$TELA_CFG" ]]; then
   TELA_ENGINE_TAG="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],"r",encoding="utf-8")); print(d.get("tela",{}).get("engine_tag",""))' "$TELA_CFG" 2>/dev/null || true)"
 fi
-TELA_ENGINE_TAG="${TELA_ENGINE_TAG:-v0.5.1}"
+if [[ -z "${TELA_CUDA:-}" ]] && [[ -f "$TELA_CFG" ]]; then
+  TELA_CUDA="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],"r",encoding="utf-8")); print(d.get("tela",{}).get("cuda_variant",""))' "$TELA_CFG" 2>/dev/null || true)"
+fi
+TELA_ENGINE_TAG="${TELA_ENGINE_TAG:-v0.5.18}"
 EXPECTED_VER="${TELA_ENGINE_TAG#v}"
 STUDIO_REPO="${STUDIO_REPO:-https://github.com/panxxpan/Tela-H3-Studio.git}"
 STUDIO_BRANCH="${STUDIO_BRANCH:-main}"
@@ -29,6 +32,7 @@ if [[ ! -d "${TELA_DIR}/.git" ]]; then
   git clone --branch "${STUDIO_BRANCH}" --depth 1 "${STUDIO_REPO}" "${TELA_DIR}"
 else
   echo "[INFO] Updating Tela-H3-Studio at ${TELA_DIR}..."
+  git -C "${TELA_DIR}" checkout -- studio/app.py 2>/dev/null || true
   git -C "${TELA_DIR}" fetch --depth 1 origin "${STUDIO_BRANCH}" || true
   git -C "${TELA_DIR}" checkout "${STUDIO_BRANCH}"
   git -C "${TELA_DIR}" pull --ff-only origin "${STUDIO_BRANCH}" || true
@@ -43,22 +47,57 @@ elif [[ ! -f "${TELA_DIR}/bin/libtela_w4a4-linux-x86_64.so" ]] && [[ ! -f "${TEL
 fi
 
 if [[ "$NEED_ENGINE" == "1" ]]; then
-  echo "[INFO] Downloading tela ${TELA_ENGINE_TAG} Linux x86_64 release..."
+  CUDA_VARIANT=""
+  case "${TELA_CUDA:-auto}" in
+    cu134|cu128)
+      CUDA_VARIANT="$TELA_CUDA"
+      ;;
+    auto|"")
+      if command -v nvidia-smi >/dev/null 2>&1; then
+        DRIVER_CUDA="$(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version:[[:space:]]*\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1 || true)"
+        DRIVER_MAJOR="${DRIVER_CUDA%%.*}"
+        if [[ -n "$DRIVER_MAJOR" ]] && [[ "$DRIVER_MAJOR" -ge 13 ]]; then
+          CUDA_VARIANT="cu134"
+        else
+          CUDA_VARIANT="cu128"
+        fi
+      else
+        CUDA_VARIANT="cu128"
+      fi
+      ;;
+    *)
+      echo "[WARN] Unknown TELA_CUDA='${TELA_CUDA}', falling back to cu128" >&2
+      CUDA_VARIANT="cu128"
+      ;;
+  esac
+
   TMP_TELA="/tmp/tela-release-${TELA_ENGINE_TAG}"
   rm -rf "$TMP_TELA"
   mkdir -p "$TMP_TELA"
-  TAR_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/tela-linux-x86_64.tar.gz"
   SHA_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/SHA256SUMS.txt"
-  curl -fsSL "$TAR_URL" -o "${TMP_TELA}/tela-linux-x86_64.tar.gz"
   curl -fsSL "$SHA_URL" -o "${TMP_TELA}/SHA256SUMS.txt"
-  (cd "$TMP_TELA" && grep "tela-linux-x86_64.tar.gz" SHA256SUMS.txt | sha256sum -c -)
+
+  ASSET="tela-linux-x86_64-${CUDA_VARIANT}.tar.gz"
+  SO_ASSET="libtela_w4a4-linux-x86_64-${CUDA_VARIANT}.so"
+  if ! awk -v f="$ASSET" '$2 == f {found=1} END {exit !found}' "${TMP_TELA}/SHA256SUMS.txt"; then
+    ASSET="tela-linux-x86_64.tar.gz"
+    SO_ASSET="libtela_w4a4-linux-x86_64.so"
+  fi
+  if ! awk -v f="$SO_ASSET" '$2 == f {found=1} END {exit !found}' "${TMP_TELA}/SHA256SUMS.txt"; then
+    SO_ASSET="libtela_w4a4-linux-x86_64.so"
+  fi
+
+  echo "[INFO] Downloading tela ${TELA_ENGINE_TAG} (${ASSET})..."
+  TAR_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/${ASSET}"
+  curl -fsSL "$TAR_URL" -o "${TMP_TELA}/${ASSET}"
+  (cd "$TMP_TELA" && awk -v f="$ASSET" '$2 == f {print $1 "  " $2}' SHA256SUMS.txt | sha256sum -c -)
 
   # Remove any stale old-ABI libtela_w4a4 before extracting new engine
-  rm -f "${TELA_DIR}/bin/libtela_w4a4-linux-x86_64.so" "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so"
-  tar -xzf "${TMP_TELA}/tela-linux-x86_64.tar.gz" -C "${TELA_DIR}"
+  rm -f "${TELA_DIR}/bin"/libtela_w4a4-linux-x86_64*.so "${TELA_DIR}/lib"/libtela_w4a4-linux-x86_64*.so
+  tar -xzf "${TMP_TELA}/${ASSET}" -C "${TELA_DIR}"
 
   SO_INSTALLED=0
-  EXPECTED_SO_SHA=$(grep "libtela_w4a4-linux-x86_64.so" "${TMP_TELA}/SHA256SUMS.txt" 2>/dev/null | awk '{print $1}' | head -n 1 || true)
+  EXPECTED_SO_SHA=$(awk -v f="$SO_ASSET" '$2 == f {print $1; exit}' "${TMP_TELA}/SHA256SUMS.txt" 2>/dev/null || true)
   for candidate in "${TELA_DIR}/bin/libtela_w4a4-linux-x86_64.so" "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so"; do
     if [[ -f "$candidate" ]]; then
       if [[ -z "$EXPECTED_SO_SHA" ]] || [[ "$(sha256sum "$candidate" | awk '{print $1}')" == "$EXPECTED_SO_SHA" ]]; then
@@ -68,14 +107,14 @@ if [[ "$NEED_ENGINE" == "1" ]]; then
     fi
   done
   if [[ "$SO_INSTALLED" != "1" ]]; then
-    echo "[INFO] Downloading & verifying libtela_w4a4-linux-x86_64.so (${TELA_ENGINE_TAG})..."
-    SO_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/libtela_w4a4-linux-x86_64.so"
-    curl -fsSL "$SO_URL" -o "${TMP_TELA}/libtela_w4a4-linux-x86_64.so"
-    if grep -q "libtela_w4a4-linux-x86_64.so" "${TMP_TELA}/SHA256SUMS.txt"; then
-      (cd "$TMP_TELA" && grep "libtela_w4a4-linux-x86_64.so" SHA256SUMS.txt | sha256sum -c -)
+    echo "[INFO] Downloading & verifying ${SO_ASSET} (${TELA_ENGINE_TAG})..."
+    SO_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/${SO_ASSET}"
+    curl -fsSL "$SO_URL" -o "${TMP_TELA}/${SO_ASSET}"
+    if [[ -n "$EXPECTED_SO_SHA" ]]; then
+      (cd "$TMP_TELA" && awk -v f="$SO_ASSET" '$2 == f {print $1 "  " $2}' SHA256SUMS.txt | sha256sum -c -)
     fi
     mkdir -p "${TELA_DIR}/lib"
-    mv -f "${TMP_TELA}/libtela_w4a4-linux-x86_64.so" "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so"
+    mv -f "${TMP_TELA}/${SO_ASSET}" "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so"
   fi
   rm -rf "$TMP_TELA"
 fi
@@ -151,23 +190,94 @@ if [[ -d "${AI_STUDIO}" ]]; then
   link_output_subdir "uploads" "${TELA_DRIVE}/outputs/uploads"
   link_output_subdir "cache" "${TELA_DRIVE}/outputs/cache"
 
-  for cfg_name in studio_config.json studio_recipes.json studio_prompts.json; do
-    drive_cfg="${TELA_DRIVE}/config/${cfg_name}"
-    local_cfg="${TELA_DIR}/${cfg_name}"
-    if [[ "$cfg_name" == "studio_config.json" ]] && [[ ! -f "$drive_cfg" ]]; then
-      echo '{"models_dir": "/content/drive/MyDrive/AI-Studio/models"}' > "$drive_cfg"
-    elif [[ ! -f "$drive_cfg" ]]; then
-      if [[ "$cfg_name" == "studio_recipes.json" ]]; then
-        echo '[]' > "$drive_cfg"
-      else
-        echo '{}' > "$drive_cfg"
-      fi
-    fi
-    if [[ ! -L "$local_cfg" ]]; then
-      rm -f "$local_cfg"
-      ln -s "$drive_cfg" "$local_cfg"
-    fi
-  done
+  # Persist studio_config/recipes/prompts/task_history directly in Drive (and recover any broken local symlink)
+  "$VENV_PY" - "${TELA_DIR}" "${TELA_DRIVE}/config" << 'PYEOF'
+import json
+import os
+import sys
+from pathlib import Path
+
+tela_dir = Path(sys.argv[1])
+drive_cfg_dir = Path(sys.argv[2])
+drive_cfg_dir.mkdir(parents=True, exist_ok=True)
+
+# 1. Patch studio/app.py to honor TELA_CONFIG_DIR so atomic tmp.replace() writes directly inside Drive
+app_py = tela_dir / "studio" / "app.py"
+if app_py.is_file():
+    src = app_py.read_text(encoding="utf-8")
+    if "TELA_CONFIG_DIR" not in src:
+        old = (
+            'CONFIG_FILE = ROOT_DIR / "studio_config.json"\n'
+            'RECIPES_FILE = ROOT_DIR / "studio_recipes.json"\n'
+            'PROMPTS_FILE = ROOT_DIR / "studio_prompts.json"\n'
+            'TASK_HISTORY_FILE = ROOT_DIR / "studio_task_history.json"'
+        )
+        new = (
+            '_CFG_ROOT = Path(os.environ.get("TELA_CONFIG_DIR", "").strip()) if os.environ.get("TELA_CONFIG_DIR", "").strip() else ROOT_DIR\n'
+            '_CFG_ROOT.mkdir(parents=True, exist_ok=True)\n'
+            'CONFIG_FILE = _CFG_ROOT / "studio_config.json"\n'
+            'RECIPES_FILE = _CFG_ROOT / "studio_recipes.json"\n'
+            'PROMPTS_FILE = _CFG_ROOT / "studio_prompts.json"\n'
+            'TASK_HISTORY_FILE = _CFG_ROOT / "studio_task_history.json"'
+        )
+        if old in src:
+            app_py.write_text(src.replace(old, new, 1), encoding="utf-8")
+            print("[INFO] Patched studio/app.py to honor TELA_CONFIG_DIR for Drive persistence.", flush=True)
+        else:
+            print("[WARN] Could not locate CONFIG_FILE block in studio/app.py; using symlink + stop-sync fallback.", flush=True)
+
+# 2. Recover any non-symlink local config file into Drive, initialize missing Drive configs, and restore symlinks
+defaults = {
+    "studio_config.json": {"models_dir": "/content/drive/MyDrive/AI-Studio/models"},
+    "studio_recipes.json": [],
+    "studio_prompts.json": [],
+    "studio_task_history.json": [],
+}
+
+for cfg_name, default_val in defaults.items():
+    drive_cfg = drive_cfg_dir / cfg_name
+    local_cfg = tela_dir / cfg_name
+
+    if local_cfg.is_file() and not local_cfg.is_symlink():
+        try:
+            local_data = json.loads(local_cfg.read_text(encoding="utf-8"))
+            if cfg_name == "studio_config.json" and isinstance(local_data, dict):
+                merged = {}
+                if drive_cfg.is_file():
+                    try:
+                        old_drive = json.loads(drive_cfg.read_text(encoding="utf-8"))
+                        if isinstance(old_drive, dict):
+                            merged.update(old_drive)
+                    except Exception:
+                        pass
+                for k, v in local_data.items():
+                    if k == "llm_api_key" and not str(v or "").strip() and str(merged.get(k) or "").strip():
+                        continue
+                    merged[k] = v
+                out_data = merged
+            else:
+                out_data = local_data
+            part = drive_cfg.with_suffix(".json.part")
+            part.write_text(json.dumps(out_data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(part, drive_cfg)
+            print(f"[INFO] Recovered local {cfg_name} into Drive.", flush=True)
+        except Exception as e:
+            print(f"[WARN] Failed recovering local {cfg_name}: {e}", flush=True)
+
+    if not drive_cfg.is_file():
+        part = drive_cfg.with_suffix(".json.part")
+        part.write_text(json.dumps(default_val, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(part, drive_cfg)
+
+    if local_cfg.is_symlink():
+        if os.readlink(local_cfg) != str(drive_cfg):
+            local_cfg.unlink()
+            local_cfg.symlink_to(drive_cfg)
+    else:
+        if local_cfg.exists():
+            local_cfg.unlink()
+        local_cfg.symlink_to(drive_cfg)
+PYEOF
   echo "[INFO] Linked Tela-H3-Studio outputs and configs to ${TELA_DRIVE}"
 fi
 

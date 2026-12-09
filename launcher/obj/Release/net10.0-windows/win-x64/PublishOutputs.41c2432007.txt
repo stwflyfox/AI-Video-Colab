@@ -1,2 +1,0 @@
-D:\Workspace\AI-Video-Colab\launcher\publish\AI-Video-Launcher.pdb
-D:\Workspace\AI-Video-Colab\launcher\publish\AI-Video-Launcher.exe

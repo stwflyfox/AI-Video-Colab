@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "verified_date": "2026-12-08",
+  "verified_date": "2026-12-09",
   "colab": {
     "session_name": "tela-l4",
     "gpu": "L4",
@@ -9,7 +9,9 @@
   },
   "tela": {
     "engine_repo": "https://github.com/sfumato-ai/tela.git",
-    "engine_tag": "v0.5.1",
+    "engine_tag": "v0.5.18",
+    "previous_engine_tag": "v0.5.8",
+    "cuda_variant": "auto",
     "studio_repo": "https://github.com/panxxpan/Tela-H3-Studio.git",
     "studio_branch": "main",
     "install_dir": "/content/Tela-H3-Studio",
@@ -23,7 +25,8 @@
       "target_subdir": "text_encoders",
       "target_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
       "min_bytes": 26000000000,
-      "required": true
+      "required": true,
+      "tier": "g4"
     },
     "qwen3vl_int4": {
       "repo_id": "sfumato-ai/MiniMax-H3-INT4",
@@ -31,7 +34,26 @@
       "target_subdir": "text_encoders",
       "target_name": "qwen3vl_32b_minimax_h3_int4.safetensors",
       "min_bytes": 13000000000,
-      "required": false
+      "required": true,
+      "tier": "l4"
+    },
+    "dit_fl2va_int8": {
+      "repo_id": "Comfy-Org/MiniMax-H3",
+      "rfilename": "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+      "target_subdir": "diffusion_models",
+      "target_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+      "min_bytes": 20000000000,
+      "required": true,
+      "tier": "g4"
+    },
+    "dit_ref2va_int8": {
+      "repo_id": "Comfy-Org/MiniMax-H3",
+      "rfilename": "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "target_subdir": "diffusion_models",
+      "target_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "min_bytes": 20000000000,
+      "required": true,
+      "tier": "g4"
     },
     "dit_fl2va_int4": {
       "repo_id": "sfumato-ai/MiniMax-H3-INT4",
@@ -39,7 +61,8 @@
       "target_subdir": "diffusion_models",
       "target_name": "minimax-h3-fl2va-int4.safetensors",
       "min_bytes": 11000000000,
-      "required": true
+      "required": true,
+      "tier": "l4"
     },
     "dit_ref2va_int4": {
       "repo_id": "sfumato-ai/MiniMax-H3-INT4",
@@ -47,7 +70,8 @@
       "target_subdir": "diffusion_models",
       "target_name": "minimax-h3-ref2va-int4.safetensors",
       "min_bytes": 11000000000,
-      "required": true
+      "required": true,
+      "tier": "l4"
     },
     "video_vae": {
       "repo_id": "Comfy-Org/MiniMax-H3",
@@ -55,7 +79,8 @@
       "target_subdir": "vae",
       "target_name": "minimax_h3_video_vae_int8_convrot.safetensors",
       "min_bytes": 2700000000,
-      "required": true
+      "required": true,
+      "tier": "all"
     },
     "audio_vae": {
       "repo_id": "Comfy-Org/MiniMax-H3",
@@ -63,7 +88,8 @@
       "target_subdir": "vae",
       "target_name": "minimax_h3_audio_vae_fp32.safetensors",
       "min_bytes": 550000000,
-      "required": true
+      "required": true,
+      "tier": "all"
     },
     "dit_image_int4": {
       "repo_id": "sfumato-ai/MiniMax-H3-INT4",

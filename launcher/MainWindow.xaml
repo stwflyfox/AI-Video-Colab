@@ -27,16 +27,17 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Vertical">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="AI Video Colab 启动器" FontSize="17" FontWeight="Bold" Foreground="#111827" VerticalAlignment="Center"/>
-                        <Border x:Name="StatusBadge" Background="#E5E7EB" CornerRadius="10" Padding="10,3" Margin="12,0,0,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="StatusText" Text="未启动" FontSize="12" FontWeight="SemiBold" Foreground="#374151"/>
+                    <WrapPanel x:Name="HeaderTitlePanel" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="AI Video Colab 启动器" FontSize="17" FontWeight="Bold" Foreground="#111827" VerticalAlignment="Center" Margin="0,0,12,2"/>
+                        <Border x:Name="StatusBadge" Background="#E5E7EB" CornerRadius="10" Padding="10,3" Margin="0,0,8,2" VerticalAlignment="Center"
+                                ToolTip="未启动">
+                            <TextBlock x:Name="StatusText" Text="未启动" FontSize="12" FontWeight="SemiBold" Foreground="#374151" TextWrapping="NoWrap"/>
                         </Border>
-                        <Border x:Name="UptimeBadge" Visibility="Collapsed" Background="#F3F4F6" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="10" Padding="8,3" Margin="8,0,0,0" VerticalAlignment="Center"
+                        <Border x:Name="UptimeBadge" Visibility="Collapsed" Background="#F3F4F6" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="10" Padding="8,3" Margin="0,0,0,2" VerticalAlignment="Center"
                                 ToolTip="从申请到该云端显卡实例起算的持续运行时间">
-                            <TextBlock x:Name="UptimeText" Text="已运行 00:00:00" FontSize="12" FontWeight="SemiBold" Foreground="#374151"/>
+                            <TextBlock x:Name="UptimeText" Text="已运行 00:00:00" FontSize="12" FontWeight="SemiBold" Foreground="#374151" TextWrapping="NoWrap"/>
                         </Border>
-                    </StackPanel>
+                    </WrapPanel>
                     <TextBlock x:Name="WorkspacePathText" Text="工作区: 检测中..." FontSize="11.5" Foreground="#6B7280" Margin="0,4,0,0"/>
                 </StackPanel>
 

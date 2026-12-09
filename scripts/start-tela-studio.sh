@@ -19,7 +19,92 @@ if [[ ! -f "${TELA_DIR}/run_tela.py" ]] || [[ ! -x "${TELA_DIR}/bin/tela" ]]; th
   exit 1
 fi
 
-mkdir -p /content/logs "${AI_STUDIO}/output/video" "${AI_STUDIO}/output/images" "${AI_STUDIO}/Tela-Studio/outputs/swaps" "${AI_STUDIO}/Tela-Studio/outputs/uploads" "${AI_STUDIO}/Tela-Studio/outputs/cache"
+mkdir -p /content/logs "${AI_STUDIO}/output/video" "${AI_STUDIO}/output/images" "${AI_STUDIO}/Tela-Studio/outputs/swaps" "${AI_STUDIO}/Tela-Studio/outputs/uploads" "${AI_STUDIO}/Tela-Studio/outputs/cache" "${AI_STUDIO}/Tela-Studio/config"
+
+# Ensure Tela studio/app.py writes configs directly to Drive (TELA_CONFIG_DIR) and recover any broken local symlink
+"${TELA_DIR}/.venv/bin/python" - "${TELA_DIR}" "${AI_STUDIO}/Tela-Studio/config" << 'PYEOF'
+import json
+import os
+import sys
+from pathlib import Path
+
+tela_dir = Path(sys.argv[1])
+drive_cfg_dir = Path(sys.argv[2])
+drive_cfg_dir.mkdir(parents=True, exist_ok=True)
+
+app_py = tela_dir / "studio" / "app.py"
+if app_py.is_file():
+    src = app_py.read_text(encoding="utf-8")
+    if "TELA_CONFIG_DIR" not in src:
+        old = (
+            'CONFIG_FILE = ROOT_DIR / "studio_config.json"\n'
+            'RECIPES_FILE = ROOT_DIR / "studio_recipes.json"\n'
+            'PROMPTS_FILE = ROOT_DIR / "studio_prompts.json"\n'
+            'TASK_HISTORY_FILE = ROOT_DIR / "studio_task_history.json"'
+        )
+        new = (
+            '_CFG_ROOT = Path(os.environ.get("TELA_CONFIG_DIR", "").strip()) if os.environ.get("TELA_CONFIG_DIR", "").strip() else ROOT_DIR\n'
+            '_CFG_ROOT.mkdir(parents=True, exist_ok=True)\n'
+            'CONFIG_FILE = _CFG_ROOT / "studio_config.json"\n'
+            'RECIPES_FILE = _CFG_ROOT / "studio_recipes.json"\n'
+            'PROMPTS_FILE = _CFG_ROOT / "studio_prompts.json"\n'
+            'TASK_HISTORY_FILE = _CFG_ROOT / "studio_task_history.json"'
+        )
+        if old in src:
+            app_py.write_text(src.replace(old, new, 1), encoding="utf-8")
+            print("[INFO] Patched studio/app.py to honor TELA_CONFIG_DIR for Drive persistence.", flush=True)
+
+defaults = {
+    "studio_config.json": {"models_dir": "/content/drive/MyDrive/AI-Studio/models"},
+    "studio_recipes.json": [],
+    "studio_prompts.json": [],
+    "studio_task_history.json": [],
+}
+
+for cfg_name, default_val in defaults.items():
+    drive_cfg = drive_cfg_dir / cfg_name
+    local_cfg = tela_dir / cfg_name
+
+    if local_cfg.is_file() and not local_cfg.is_symlink():
+        try:
+            local_data = json.loads(local_cfg.read_text(encoding="utf-8"))
+            if cfg_name == "studio_config.json" and isinstance(local_data, dict):
+                merged = {}
+                if drive_cfg.is_file():
+                    try:
+                        old_drive = json.loads(drive_cfg.read_text(encoding="utf-8"))
+                        if isinstance(old_drive, dict):
+                            merged.update(old_drive)
+                    except Exception:
+                        pass
+                for k, v in local_data.items():
+                    if k == "llm_api_key" and not str(v or "").strip() and str(merged.get(k) or "").strip():
+                        continue
+                    merged[k] = v
+                out_data = merged
+            else:
+                out_data = local_data
+            part = drive_cfg.with_suffix(".json.part")
+            part.write_text(json.dumps(out_data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(part, drive_cfg)
+            print(f"[INFO] Synced local {cfg_name} -> Drive.", flush=True)
+        except Exception as e:
+            print(f"[WARN] Failed syncing local {cfg_name}: {e}", flush=True)
+
+    if not drive_cfg.is_file():
+        part = drive_cfg.with_suffix(".json.part")
+        part.write_text(json.dumps(default_val, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(part, drive_cfg)
+
+    if local_cfg.is_symlink():
+        if os.readlink(local_cfg) != str(drive_cfg):
+            local_cfg.unlink()
+            local_cfg.symlink_to(drive_cfg)
+    else:
+        if local_cfg.exists():
+            local_cfg.unlink()
+        local_cfg.symlink_to(drive_cfg)
+PYEOF
 
 # Ensure Tela outputs/videos -> AI-Studio/output/video & outputs/images -> AI-Studio/output/images
 if [[ -L "${TELA_DIR}/outputs" ]]; then
@@ -71,6 +156,7 @@ cd "$TELA_DIR"
 export TELA_PORT="$PORT"
 export TELA_NO_BROWSER=1
 export TELA_MODELS="$MODELS_DIR"
+export TELA_CONFIG_DIR="${AI_STUDIO}/Tela-Studio/config"
 export PATH="${TELA_DIR}/bin:${PATH}"
 export LD_LIBRARY_PATH="${TELA_DIR}/lib:${TELA_DIR}/bin:${LD_LIBRARY_PATH:-}"
 

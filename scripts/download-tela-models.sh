@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Remote script executed on Colab VM: verify/download MiniMax H3 weights for Tela-H3-Studio + L4
-# into shared Google Drive AI-Studio/models/, skipping any valid files already on Drive.
+# Remote script executed on Colab VM: verify/download MiniMax H3 weights for Tela-H3-Studio
+# by GPU tier (L4 -> INT4, G4 -> INT8) into shared Google Drive AI-Studio/models/,
+# skipping any valid files already on Drive.
 
 AI_STUDIO="${AI_STUDIO:-/content/drive/MyDrive/AI-Studio}"
 TELA_DIR="${TELA_DIR:-/content/Tela-H3-Studio}"
 VERSIONS_JSON="${VERSIONS_JSON:-/content/tela-configs/tela-versions.json}"
 INCLUDE_OPTIONAL="${INCLUDE_OPTIONAL:-false}"
 H3_LICENSE_ACCEPTED="${H3_LICENSE_ACCEPTED:-false}"
+MODEL_TIER="${MODEL_TIER:-auto}"
 
 if [[ "$H3_LICENSE_ACCEPTED" != "true" ]]; then
   echo "[ERROR] H3_LICENSE_ACCEPTED!=true. Refusing to download MiniMax H3 weights." >&2
@@ -28,17 +30,42 @@ fi
 echo "[INFO] Drive free space before Tela H3 model check:"
 df -h "$AI_STUDIO"
 
-"$VENV_PY" - "$VERSIONS_JSON" "${AI_STUDIO}/models" "${AI_STUDIO}/Tela-Studio/manifests/tela-models-manifest.json" "$INCLUDE_OPTIONAL" << 'PYEOF'
+"$VENV_PY" - "$VERSIONS_JSON" "${AI_STUDIO}/models" "${AI_STUDIO}/Tela-Studio/manifests/tela-models-manifest.json" "$INCLUDE_OPTIONAL" "$MODEL_TIER" << 'PYEOF'
 import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
 from datetime import datetime, timezone
 from huggingface_hub import HfApi, hf_hub_download
 
-versions_path, models_root, manifest_path, include_opt_str = sys.argv[1:5]
+versions_path, models_root, manifest_path, include_opt_str, requested_tier = sys.argv[1:6]
 include_optional = include_opt_str.lower() == "true"
+
+def detect_gpu_info():
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=5,
+        ).strip().splitlines()[0]
+        parts = [p.strip() for p in out.split(",")]
+        return parts[0], int(float(parts[1]))
+    except Exception:
+        return "Unknown", 0
+
+gpu_name, vram_mib = detect_gpu_info()
+req_lower = (requested_tier or "auto").strip().lower()
+if req_lower in ("g4", "int8"):
+    active_tier = "g4"
+elif req_lower in ("l4", "int4"):
+    active_tier = "l4"
+else:
+    active_tier = "g4" if vram_mib >= 38000 else "l4"
+
+precision_label = "INT8 (int8_convrot)" if active_tier == "g4" else "INT4 (W4A8)"
+print(f"[MODEL TIER] GPU={gpu_name} ({vram_mib / 1024:.1f} GiB VRAM) -> {active_tier.upper()} / {precision_label}", flush=True)
 
 with open(versions_path, "r", encoding="utf-8") as f:
     cfg = json.load(f)
@@ -77,6 +104,9 @@ os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
 
 entries = []
 for key, item in models_cfg.items():
+    item_tier = str(item.get("tier", "all")).strip().lower()
+    if item_tier not in ("all", active_tier):
+        continue
     if not item.get("required", False) and not include_optional:
         continue
     repo_id = item["repo_id"]
@@ -124,7 +154,10 @@ for key, item in models_cfg.items():
 
 manifest = {
     "updated_at": datetime.now(timezone.utc).isoformat(),
-    "target": "tela-h3-studio-l4",
+    "target": f"tela-h3-studio-{active_tier}",
+    "gpu": gpu_name,
+    "tier": active_tier,
+    "precision": "int8" if active_tier == "g4" else "int4",
     "files": entries,
 }
 with open(manifest_path, "w", encoding="utf-8") as f:

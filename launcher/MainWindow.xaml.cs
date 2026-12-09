@@ -1073,13 +1073,7 @@ public partial class MainWindow : Window
                 var forwards = _tunnel.ActiveForwards;
                 var telaSpec = forwards.FirstOrDefault(f => f.Kind == LauncherModeKind.TelaStudio);
                 var comfySpec = forwards.FirstOrDefault(f => f.Kind == LauncherModeKind.ComfyUI);
-
-                if (telaSpec != null)
-                {
-                    var (telaOk, _) = await _tunnel.ProbeHttpBodyAsync($"http://127.0.0.1:{telaSpec.Port}/", ct);
-                    AppendLog($"[本地隧道探测] Tela-H3-Studio (:{telaSpec.Port}) -> {(telaOk ? "运行正常 (HTTP 200)" : "未响应")}",
-                        telaOk ? LogLevel.Success : LogLevel.Warning);
-                }
+                var vramUpdated = false;
 
                 if (comfySpec != null)
                 {
@@ -1087,7 +1081,7 @@ public partial class MainWindow : Window
                     FreeVramButton.IsEnabled = comfyOk;
                     if (comfyOk && !string.IsNullOrWhiteSpace(statsJson))
                     {
-                        UpdateVramFromComfyStats(statsJson, comfySpec.Port);
+                        vramUpdated = UpdateVramFromComfyStats(statsJson, comfySpec.Port);
                     }
                     else
                     {
@@ -1097,6 +1091,27 @@ public partial class MainWindow : Window
                 else
                 {
                     FreeVramButton.IsEnabled = false;
+                }
+
+                if (telaSpec != null)
+                {
+                    var (statusOk, statusJson) = await _tunnel.ProbeHttpBodyAsync(
+                        $"http://127.0.0.1:{telaSpec.Port}/api/status",
+                        ct,
+                        TimeSpan.FromSeconds(15));
+                    if (statusOk && !string.IsNullOrWhiteSpace(statusJson))
+                    {
+                        if (UpdateVramFromTelaStatus(statusJson, telaSpec.Port, updatePill: !vramUpdated))
+                        {
+                            vramUpdated = true;
+                        }
+                    }
+                    else
+                    {
+                        var (telaOk, _) = await _tunnel.ProbeHttpBodyAsync($"http://127.0.0.1:{telaSpec.Port}/", ct);
+                        AppendLog($"[本地隧道探测] Tela-H3-Studio (:{telaSpec.Port}) -> {(telaOk ? "运行正常 (HTTP 200)" : "未响应")}",
+                            telaOk ? LogLevel.Success : LogLevel.Warning);
+                    }
                 }
             }
             else if (!string.IsNullOrWhiteSpace(primary) && sessions.Count > 0)
@@ -1151,7 +1166,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateVramFromComfyStats(string statsJson, int comfyPort)
+    private bool UpdateVramFromComfyStats(string statsJson, int comfyPort)
     {
         try
         {
@@ -1170,14 +1185,83 @@ public partial class MainWindow : Window
                     var totalGiB = total / (1024d * 1024d * 1024d);
                     VramPillText.Text = $"显存: {usedGiB:F1}/{totalGiB:F0}G";
                     AppendLog($"[本地隧道探测] ComfyUI (:{comfyPort}) 运行正常 | {name} | VRAM {usedGiB:F1}/{totalGiB:F1} GiB", LogLevel.Success);
-                    return;
+                    return true;
                 }
             }
             AppendLog($"[本地隧道探测] ComfyUI (:{comfyPort}) 运行正常", LogLevel.Success);
+            return false;
         }
         catch
         {
             AppendLog($"[本地隧道探测] ComfyUI (:{comfyPort}) 运行正常", LogLevel.Success);
+            return false;
+        }
+    }
+
+    private bool UpdateVramFromTelaStatus(string statusJson, int telaPort, bool updatePill = true)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(statusJson);
+            if (doc.RootElement.TryGetProperty("env", out var envEl) && envEl.ValueKind == JsonValueKind.Object)
+            {
+                string gpuName = "GPU";
+                double totalGb = 0;
+                double freeGb = 0;
+
+                if (envEl.TryGetProperty("gpus", out var gpusEl) &&
+                    gpusEl.ValueKind == JsonValueKind.Array &&
+                    gpusEl.GetArrayLength() > 0)
+                {
+                    var g0 = gpusEl[0];
+                    if (g0.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String)
+                    {
+                        gpuName = nEl.GetString() ?? gpuName;
+                    }
+                    if (g0.TryGetProperty("vram_total_gb", out var tEl) && tEl.ValueKind == JsonValueKind.Number)
+                    {
+                        totalGb = tEl.GetDouble();
+                    }
+                    if (g0.TryGetProperty("vram_free_gb", out var fEl) && fEl.ValueKind == JsonValueKind.Number)
+                    {
+                        freeGb = fEl.GetDouble();
+                    }
+                }
+
+                if (totalGb <= 0 && envEl.TryGetProperty("doctor", out var docEl) && docEl.ValueKind == JsonValueKind.Object)
+                {
+                    if (docEl.TryGetProperty("gpu_name", out var nEl) && nEl.ValueKind == JsonValueKind.String)
+                    {
+                        gpuName = nEl.GetString() ?? gpuName;
+                    }
+                    if (docEl.TryGetProperty("vram_total_gb", out var tEl) && tEl.ValueKind == JsonValueKind.Number)
+                    {
+                        totalGb = tEl.GetDouble();
+                    }
+                    if (docEl.TryGetProperty("vram_free_gb", out var fEl) && fEl.ValueKind == JsonValueKind.Number)
+                    {
+                        freeGb = fEl.GetDouble();
+                    }
+                }
+
+                if (totalGb > 0)
+                {
+                    var usedGb = Math.Max(0, totalGb - freeGb);
+                    if (updatePill)
+                    {
+                        VramPillText.Text = $"显存: {usedGb:F1}/{totalGb:F0}G";
+                    }
+                    AppendLog($"[本地隧道探测] Tela-H3-Studio (:{telaPort}) 运行正常 | {gpuName} | VRAM {usedGb:F1}/{totalGb:F1} GiB", LogLevel.Success);
+                    return true;
+                }
+            }
+            AppendLog($"[本地隧道探测] Tela-H3-Studio (:{telaPort}) 运行正常", LogLevel.Success);
+            return false;
+        }
+        catch
+        {
+            AppendLog($"[本地隧道探测] Tela-H3-Studio (:{telaPort}) 运行正常", LogLevel.Success);
+            return false;
         }
     }
 
@@ -1660,8 +1744,12 @@ public partial class MainWindow : Window
     private void SetBadge(string text, string bgHex, string fgHex)
     {
         StatusText.Text = text;
+        StatusBadge.ToolTip = text;
         StatusBadge.Background = (SolidColorBrush)new BrushConverter().ConvertFromString(bgHex)!;
         StatusText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString(fgHex)!;
+        StatusText.InvalidateMeasure();
+        StatusBadge.InvalidateMeasure();
+        HeaderTitlePanel.InvalidateMeasure();
     }
 
     private enum ExistingSessionChoice { None, Reuse, Recreate }
