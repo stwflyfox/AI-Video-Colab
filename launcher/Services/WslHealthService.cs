@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -76,7 +77,14 @@ public static class WslHealthService
         try
         {
             var killPart = pid is > 0 ? $"taskkill /F /PID {pid.Value} 2>$null; Start-Sleep -Seconds 1; " : "";
-            var psCmd = $"{killPart}Start-Service LxssManager; Write-Host 'LxssManager 已重启。'";
+            var psCmd =
+                "wsl --shutdown 2>$null; " +
+                $"{killPart}" +
+                "Restart-Service vmcompute -Force -ErrorAction SilentlyContinue; " +
+                "Restart-Service LxssManager -Force -ErrorAction SilentlyContinue; " +
+                "Start-Service vmcompute -ErrorAction SilentlyContinue; " +
+                "Start-Service LxssManager -ErrorAction SilentlyContinue; " +
+                "Write-Host 'WSL2 (vmcompute / LxssManager) 服务已重启。'";
             var psi = new ProcessStartInfo
             {
                 FileName = "powershell.exe",
@@ -128,6 +136,29 @@ public static class WslHealthService
         onLog($"WSL {distroName} 已启动就绪（耗时 {bootSw.Elapsed.TotalSeconds:0.1} 秒）。");
     }
 
+    internal static string DecodeWslBytes(byte[] bytes)
+    {
+        if (bytes.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        // wsl.exe 控制面/报错消息常为 UTF-16LE（含 NUL 字节），而子命令 stdout 为 UTF-8
+        var hasUtf16LeBom = bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE;
+        var looksUtf16Le = hasUtf16LeBom || (bytes.Length % 2 == 0 && Array.IndexOf(bytes, (byte)0) >= 0);
+        var text = looksUtf16Le
+            ? Encoding.Unicode.GetString(bytes)
+            : Encoding.UTF8.GetString(bytes);
+        return text.TrimStart('\uFEFF').Replace("\0", "");
+    }
+
+    internal static async Task<string> ReadStreamDecodedAsync(Stream stream, CancellationToken ct)
+    {
+        using var ms = new MemoryStream();
+        await stream.CopyToAsync(ms, ct);
+        return DecodeWslBytes(ms.ToArray());
+    }
+
     private static async Task<string> RunWslExeAsync(string arguments, TimeSpan timeout, CancellationToken ct)
     {
         var psi = new ProcessStartInfo
@@ -137,9 +168,7 @@ public static class WslHealthService
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
+            CreateNoWindow = true
         };
 
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 wsl.exe");
@@ -153,15 +182,20 @@ public static class WslHealthService
 
         try
         {
-            var outTask = proc.StandardOutput.ReadToEndAsync(tCts.Token);
-            var errTask = proc.StandardError.ReadToEndAsync(tCts.Token);
+            var outTask = ReadStreamDecodedAsync(proc.StandardOutput.BaseStream, tCts.Token);
+            var errTask = ReadStreamDecodedAsync(proc.StandardError.BaseStream, tCts.Token);
             await proc.WaitForExitAsync(tCts.Token);
             var stdout = await outTask;
             var stderr = await errTask;
             if (proc.ExitCode != 0)
             {
                 var errMsg = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
-                throw new InvalidOperationException($"wsl.exe {arguments} 退出码 {proc.ExitCode}: {errMsg.Replace("\0", "").Trim()}");
+                var detail = errMsg.Trim();
+                if (detail.Contains("系统资源不足", StringComparison.Ordinal))
+                {
+                    detail += "（请点上方【管理员修复 WSL 服务】重启 vmcompute/LxssManager，若仍失败请重启 Windows）";
+                }
+                throw new InvalidOperationException($"wsl.exe {arguments} 退出码 {proc.ExitCode}: {detail}");
             }
             return stdout;
         }

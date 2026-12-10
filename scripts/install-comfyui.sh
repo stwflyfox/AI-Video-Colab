@@ -50,7 +50,7 @@ fi
 if command -v uv >/dev/null 2>&1; then
   echo "[INFO] Installing ComfyUI requirements and manager_requirements via uv..."
   uv pip install --python "$VENV_PY" pip wheel setuptools
-  uv pip install --python "$VENV_PY" -r "${COMFY_DIR}/requirements.txt"
+  uv pip install --python "$VENV_PY" -r "${COMFY_DIR}/requirements.txt" torchaudio
   if [[ -f "${COMFY_DIR}/manager_requirements.txt" ]]; then
     uv pip install --python "$VENV_PY" -r "${COMFY_DIR}/manager_requirements.txt"
   fi
@@ -68,7 +68,10 @@ else
     fi
   fi
   echo "[INFO] Installing ComfyUI requirements and manager_requirements..."
-  "$VENV_PIP" install -r "${COMFY_DIR}/requirements.txt"
+  "$VENV_PIP" install -r "${COMFY_DIR}/requirements.txt" torchaudio
+  if ! "$VENV_PY" -c "import torchaudio" >/dev/null 2>&1; then
+    "$VENV_PIP" install --no-deps --ignore-installed torchaudio
+  fi
   if [[ -f "${COMFY_DIR}/manager_requirements.txt" ]]; then
     "$VENV_PIP" install -r "${COMFY_DIR}/manager_requirements.txt"
   fi
@@ -87,7 +90,9 @@ fi
 
 "$VENV_PY" - << 'PYEOF'
 import torch
+import torchaudio
 print("PyTorch:", torch.__version__)
+print("TorchAudio:", torchaudio.__version__)
 print("CUDA available:", torch.cuda.is_available())
 print("CUDA version:", torch.version.cuda)
 if torch.cuda.is_available():

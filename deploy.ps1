@@ -6,6 +6,8 @@
     [switch]$IncludeOptionalModels,
     [switch]$SkipModels,
     [switch]$SkipPlugins,
+    [switch]$SkipMiniMaxH3,
+    [switch]$EnablePrism,
     [string]$ReuseSession = ""
 )
 
@@ -214,12 +216,18 @@ Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'echo $b64Comfy | base
 if (-not $SkipPlugins) {
     Write-Host "[6/7] 分批安装核心与扩展插件..." -ForegroundColor Yellow
     Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'bash /content/ai-video-scripts/install-custom-nodes.sh all'" -Stream | Out-Null
+    if ($EnablePrism) {
+        Write-Host "[6/7] 安装腾讯 Prism ComfyUI 节点 (Comfyui-Prism-T8)..." -ForegroundColor Yellow
+        Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'bash /content/ai-video-scripts/install-custom-nodes.sh prism'" -Stream | Out-Null
+    }
 } else {
     Write-Host "[6/7] 跳过插件安装 (-SkipPlugins)" -ForegroundColor DarkGray
 }
 
-# 7. Download / verify H3 models if licensed or already present on Drive
-if (-not $SkipModels) {
+# 7. Download / verify H3 & Prism models
+if ($SkipMiniMaxH3) {
+    Write-Host "[7/7] 未勾选 MiniMaxH3，跳过 MiniMax H3 权重下载/校验 (-SkipMiniMaxH3)" -ForegroundColor DarkGray
+} elseif (-not $SkipModels) {
     $hasDriveModels = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'test -f /content/drive/MyDrive/AI-Studio/ComfyUI/manifests/h3-models-manifest.json && echo PRESENT || echo MISSING'"
     if (-not $AcceptH3License) {
         if ($hasDriveModels.Output -match 'PRESENT') {
@@ -234,6 +242,15 @@ if (-not $SkipModels) {
     }
 } else {
     Write-Host "[7/7] 跳过模型下载 (-SkipModels)" -ForegroundColor DarkGray
+}
+
+if ($EnablePrism) {
+    if ($SkipModels) {
+        Write-Host "[7/7] 已跳过腾讯 Prism 新模型下载 (-SkipModels)，仅复用 Drive 已有模型。" -ForegroundColor DarkGray
+    } else {
+        Write-Host "[7/7] 检查并下载/校验腾讯 Prism 7 组件权重与官方工作流（跳过已完整存在的 Drive 权重）..." -ForegroundColor Yellow
+        Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'bash /content/ai-video-scripts/download-prism-models.sh'" -Stream | Out-Null
+    }
 }
 
 Write-Host "部署/重建完成（当前会话: $targetSession）。请运行 .\start.ps1 启动 ComfyUI 并建立本地浏览器转发。" -ForegroundColor Green

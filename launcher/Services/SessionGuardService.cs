@@ -460,8 +460,6 @@ public static class SessionGuardService
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
             CreateNoWindow = true
         };
 
@@ -481,8 +479,8 @@ public static class SessionGuardService
 
         try
         {
-            var outTask = proc.StandardOutput.ReadToEndAsync(tCts.Token);
-            var errTask = proc.StandardError.ReadToEndAsync(tCts.Token);
+            var outTask = WslHealthService.ReadStreamDecodedAsync(proc.StandardOutput.BaseStream, tCts.Token);
+            var errTask = WslHealthService.ReadStreamDecodedAsync(proc.StandardError.BaseStream, tCts.Token);
             await proc.WaitForExitAsync(tCts.Token);
             var stdout = await outTask;
             var stderr = await errTask;

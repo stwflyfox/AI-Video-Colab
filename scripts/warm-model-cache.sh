@@ -9,6 +9,8 @@ AI_STUDIO="${AI_STUDIO:-/content/drive/MyDrive/AI-Studio}"
 CACHE_ROOT="${CACHE_ROOT:-/content/model-cache}"
 COMFY_DIR="${COMFY_DIR:-/content/ComfyUI}"
 CACHE_REF2VA="${CACHE_REF2VA:-false}"
+WARM_H3="${WARM_H3:-true}"
+WARM_PRISM="${WARM_PRISM:-false}"
 MIN_FREE_BUFFER_GB="${MIN_FREE_BUFFER_GB:-25}"
 
 if [[ ! -d "${AI_STUDIO}/models" ]]; then
@@ -21,7 +23,7 @@ if [[ ! -x "$VENV_PY" ]]; then
   VENV_PY="python3"
 fi
 
-"$VENV_PY" - "$AI_STUDIO" "$CACHE_ROOT" "$COMFY_DIR" "$CACHE_REF2VA" "$MIN_FREE_BUFFER_GB" << 'PYEOF'
+"$VENV_PY" - "$AI_STUDIO" "$CACHE_ROOT" "$COMFY_DIR" "$CACHE_REF2VA" "$MIN_FREE_BUFFER_GB" "$WARM_H3" "$WARM_PRISM" << 'PYEOF'
 import json
 import os
 import shutil
@@ -31,18 +33,30 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-ai_studio, cache_root, comfy_dir, cache_ref2va_str, buffer_gb_str = sys.argv[1:6]
+ai_studio, cache_root, comfy_dir, cache_ref2va_str, buffer_gb_str, warm_h3_str, warm_prism_str = sys.argv[1:8]
 cache_ref2va = cache_ref2va_str.lower() == "true"
+warm_h3 = warm_h3_str.lower() == "true"
+warm_prism = warm_prism_str.lower() == "true"
 buffer_bytes = int(buffer_gb_str) * (1024 ** 3)
 
-core_rel_paths = [
+h3_rel_paths = [
     "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors",
     "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
     "vae/minimax_h3_video_vae_int8_convrot.safetensors",
     "vae/minimax_h3_audio_vae_fp32.safetensors",
 ]
 if cache_ref2va:
-    core_rel_paths.append("diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors")
+    h3_rel_paths.append("diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors")
+
+prism_rel_paths = [
+    "diffusion_models/prism_alpha_video_dit_int8_convrot.safetensors",
+    "diffusion_models/prism_alpha_video_dit_2_int8_convrot.safetensors",
+    "diffusion_models/prism_alpha_audio_dit_int8_convrot.safetensors",
+    "diffusion_models/prism_alpha_dual_tower_bridge_int8_convrot.safetensors",
+    "text_encoders/prism_alpha_text_encoder_int8_convrot.safetensors",
+    "vae/prism_alpha_video_vae_bf16.safetensors",
+    "vae/prism_alpha_audio_vae_bf16.safetensors",
+]
 
 def verify_safetensors(path, expected_size):
     if not os.path.isfile(path) or os.path.islink(path):
@@ -59,105 +73,116 @@ def verify_safetensors(path, expected_size):
     except Exception:
         return False
 
-to_copy = []
-cached_count = 0
-needed_bytes = 0
-
-for rel in core_rel_paths:
-    src = os.path.join(ai_studio, "models", rel)
-    dst = os.path.join(cache_root, "models", rel)
-    if not os.path.isfile(src):
-        print(f"[CACHE SKIP] Not found on Drive: {rel}", flush=True)
-        continue
-    src_size = os.path.getsize(src)
-    if verify_safetensors(dst, src_size):
-        print(f"[CACHE HIT] {rel} ({src_size / (1024**3):.2f} GiB)", flush=True)
-        cached_count += 1
-    else:
-        to_copy.append((rel, src, dst, src_size))
-        needed_bytes += src_size
-
 os.makedirs("/content/model-cache/models", exist_ok=True)
-disk_free = shutil.disk_usage("/content").free
 
-if to_copy:
+def warm_group(group_label, rel_paths):
+    to_copy = []
+    group_cached = 0
+    needed_bytes = 0
+
+    for rel in rel_paths:
+        src = os.path.join(ai_studio, "models", rel)
+        dst = os.path.join(cache_root, "models", rel)
+        if not os.path.isfile(src):
+            print(f"[CACHE SKIP] [{group_label}] Not found on Drive: {rel}", flush=True)
+            continue
+        src_size = os.path.getsize(src)
+        if verify_safetensors(dst, src_size):
+            print(f"[CACHE HIT] [{group_label}] {rel} ({src_size / (1024**3):.2f} GiB)", flush=True)
+            group_cached += 1
+        else:
+            to_copy.append((rel, src, dst, src_size))
+            needed_bytes += src_size
+
+    if not to_copy:
+        return group_cached
+
+    disk_free = shutil.disk_usage("/content").free
     if disk_free < needed_bytes + buffer_bytes:
         print(
-            f"[CACHE WARN] Insufficient local SSD free space "
+            f"[CACHE WARN] [{group_label}] Insufficient local SSD free space "
             f"(free={disk_free / (1024**3):.1f} GiB, need={(needed_bytes + buffer_bytes) / (1024**3):.1f} GiB); "
             f"using Drive directly.",
             flush=True,
         )
-    else:
-        print(
-            f"[CACHE WARM] Copying {len(to_copy)} core weight(s) ({needed_bytes / (1024**3):.2f} GiB) "
-            f"from Drive to {cache_root}/models/ ...",
-            flush=True,
-        )
+        return group_cached
 
-        progress_lock = threading.Lock()
-        total_copied = 0
+    print(
+        f"[CACHE WARM] [{group_label}] Copying {len(to_copy)} weight(s) ({needed_bytes / (1024**3):.2f} GiB) "
+        f"from Drive to {cache_root}/models/ ...",
+        flush=True,
+    )
 
-        def copy_one(item):
-            global total_copied
-            rel, src, dst, src_size = item
-            name = os.path.basename(rel)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            part = dst + ".part"
-            file_start = time.monotonic()
-            last_report = file_start
-            file_copied = 0
-            last_reported_bytes = 0
-            print(f"[CACHE START] {name} ({src_size / (1024**3):.2f} GiB)", flush=True)
+    progress_lock = threading.Lock()
+    total_copied = 0
+
+    def copy_one(item):
+        nonlocal total_copied
+        rel, src, dst, src_size = item
+        name = os.path.basename(rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        part = dst + ".part"
+        file_start = time.monotonic()
+        last_report = file_start
+        file_copied = 0
+        last_reported_bytes = 0
+        print(f"[CACHE START] [{group_label}] {name} ({src_size / (1024**3):.2f} GiB)", flush=True)
+        try:
+            with open(src, "rb") as fsrc, open(part, "wb") as fdst:
+                while True:
+                    buf = fsrc.read(8 * 1024 * 1024)
+                    if not buf:
+                        break
+                    fdst.write(buf)
+                    n = len(buf)
+                    file_copied += n
+                    with progress_lock:
+                        total_copied += n
+                        overall_copied = total_copied
+                    now = time.monotonic()
+                    if now - last_report >= 5.0:
+                        dt = now - last_report
+                        speed_mib = (file_copied - last_reported_bytes) / (1024 ** 2) / dt
+                        f_pct = (file_copied * 100.0 / src_size) if src_size else 100.0
+                        t_pct = (overall_copied * 100.0 / needed_bytes) if needed_bytes else 100.0
+                        print(
+                            f"[CACHE PROGRESS] [{group_label}] {name}: {file_copied / (1024**3):.2f}/{src_size / (1024**3):.2f} GiB "
+                            f"({f_pct:.1f}%) | {speed_mib:.1f} MiB/s | "
+                            f"总进度 {overall_copied / (1024**3):.2f}/{needed_bytes / (1024**3):.2f} GiB ({t_pct:.1f}%)",
+                            flush=True,
+                        )
+                        last_report = now
+                        last_reported_bytes = file_copied
+            if not verify_safetensors(part, src_size):
+                raise RuntimeError(f"Cached file verification failed for {rel}")
+            os.replace(part, dst)
+            elapsed = max(0.01, time.monotonic() - file_start)
+            avg_mib = (src_size / (1024 ** 2)) / elapsed
+            return rel, src_size, elapsed, avg_mib
+        except Exception:
             try:
-                with open(src, "rb") as fsrc, open(part, "wb") as fdst:
-                    while True:
-                        buf = fsrc.read(8 * 1024 * 1024)
-                        if not buf:
-                            break
-                        fdst.write(buf)
-                        n = len(buf)
-                        file_copied += n
-                        with progress_lock:
-                            total_copied += n
-                            overall_copied = total_copied
-                        now = time.monotonic()
-                        if now - last_report >= 5.0:
-                            dt = now - last_report
-                            speed_mib = (file_copied - last_reported_bytes) / (1024 ** 2) / dt
-                            f_pct = (file_copied * 100.0 / src_size) if src_size else 100.0
-                            t_pct = (overall_copied * 100.0 / needed_bytes) if needed_bytes else 100.0
-                            print(
-                                f"[CACHE PROGRESS] {name}: {file_copied / (1024**3):.2f}/{src_size / (1024**3):.2f} GiB "
-                                f"({f_pct:.1f}%) | {speed_mib:.1f} MiB/s | "
-                                f"总进度 {overall_copied / (1024**3):.2f}/{needed_bytes / (1024**3):.2f} GiB ({t_pct:.1f}%)",
-                                flush=True,
-                            )
-                            last_report = now
-                            last_reported_bytes = file_copied
-                if not verify_safetensors(part, src_size):
-                    raise RuntimeError(f"Cached file verification failed for {rel}")
-                os.replace(part, dst)
-                elapsed = max(0.01, time.monotonic() - file_start)
-                avg_mib = (src_size / (1024 ** 2)) / elapsed
-                return rel, src_size, elapsed, avg_mib
-            except Exception:
-                try:
-                    if os.path.exists(part):
-                        os.remove(part)
-                except OSError:
-                    pass
-                raise
+                if os.path.exists(part):
+                    os.remove(part)
+            except OSError:
+                pass
+            raise
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futs = [pool.submit(copy_one, item) for item in to_copy]
-            for fut in as_completed(futs):
-                rel, sz, elapsed, avg_mib = fut.result()
-                cached_count += 1
-                print(
-                    f"[CACHE READY] {rel} ({sz / (1024**3):.2f} GiB, 耗时 {elapsed:.1f}s, 均速 {avg_mib:.1f} MiB/s)",
-                    flush=True,
-                )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [pool.submit(copy_one, item) for item in to_copy]
+        for fut in as_completed(futs):
+            rel, sz, elapsed, avg_mib = fut.result()
+            group_cached += 1
+            print(
+                f"[CACHE READY] [{group_label}] {rel} ({sz / (1024**3):.2f} GiB, 耗时 {elapsed:.1f}s, 均速 {avg_mib:.1f} MiB/s)",
+                flush=True,
+            )
+    return group_cached
+
+cached_count = 0
+if warm_h3:
+    cached_count += warm_group("MiniMaxH3", h3_rel_paths)
+if warm_prism:
+    cached_count += warm_group("Prism", prism_rel_paths)
 
 extra_yaml = os.path.join(comfy_dir, "extra_model_paths.yaml")
 if cached_count > 0 and os.path.isfile(extra_yaml):

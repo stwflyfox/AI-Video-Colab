@@ -84,6 +84,56 @@
       }
     }
   },
+  "prism_models": {
+    "repo_id": "t8star/Prism-Comfy",
+    "upstream_repo": "https://github.com/Tencent-Hunyuan/Prism",
+    "license_name": "MIT",
+    "default_profile": "int8_convrot_alpha_7files",
+    "files": {
+      "video_dit": {
+        "rfilename": "prism_alpha_video_dit_int8_convrot.safetensors",
+        "target_subdir": "diffusion_models",
+        "min_bytes": 14000000000,
+        "required": true
+      },
+      "video_dit_2": {
+        "rfilename": "prism_alpha_video_dit_2_int8_convrot.safetensors",
+        "target_subdir": "diffusion_models",
+        "min_bytes": 14000000000,
+        "required": true
+      },
+      "audio_dit": {
+        "rfilename": "prism_alpha_audio_dit_int8_convrot.safetensors",
+        "target_subdir": "diffusion_models",
+        "min_bytes": 1350000000,
+        "required": true
+      },
+      "dual_tower_bridge": {
+        "rfilename": "prism_alpha_dual_tower_bridge_int8_convrot.safetensors",
+        "target_subdir": "diffusion_models",
+        "min_bytes": 2500000000,
+        "required": true
+      },
+      "text_encoder": {
+        "rfilename": "prism_alpha_text_encoder_int8_convrot.safetensors",
+        "target_subdir": "text_encoders",
+        "min_bytes": 6500000000,
+        "required": true
+      },
+      "video_vae": {
+        "rfilename": "prism_alpha_video_vae_bf16.safetensors",
+        "target_subdir": "vae",
+        "min_bytes": 240000000,
+        "required": true
+      },
+      "audio_vae": {
+        "rfilename": "prism_alpha_audio_vae_bf16.safetensors",
+        "target_subdir": "vae",
+        "min_bytes": 700000000,
+        "required": true
+      }
+    }
+  },
   "custom_nodes": {
     "core": [
       {
@@ -146,6 +196,13 @@
       {
         "name": "ComfyUI-Custom-Scripts",
         "repo": "https://github.com/pythongosssss/ComfyUI-Custom-Scripts.git",
+        "branch": "main"
+      }
+    ],
+    "prism": [
+      {
+        "name": "Comfyui-Prism-T8",
+        "repo": "https://github.com/T8mars/Comfyui-Prism-T8.git",
         "branch": "main"
       }
     ]

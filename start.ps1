@@ -14,6 +14,8 @@
     [switch]$NoTunnel,
     [switch]$NoLan,
     [switch]$NoBrowser,
+    [switch]$SkipMiniMaxH3,
+    [switch]$EnablePrism,
     [string]$ReuseSession = ""
 )
 
@@ -96,7 +98,9 @@ if ($needDeploy) {
         -AcceptH3License:$AcceptH3License `
         -IncludeOptionalModels:$IncludeOptionalModels `
         -SkipModels:$SkipModels `
-        -SkipPlugins:$SkipPlugins
+        -SkipPlugins:$SkipPlugins `
+        -SkipMiniMaxH3:$SkipMiniMaxH3 `
+        -EnablePrism:$EnablePrism
     $script:SessionName = Get-ActiveSession
 }
 
@@ -104,10 +108,28 @@ Write-Host "`n=== 启动 ComfyUI ($script:SessionName) ===" -ForegroundColor Cya
 Upload-WorkspaceConfigsAndScripts -Session $script:SessionName
 Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'bash /content/ai-video-scripts/restore-config.sh'" | Out-Null
 
+if (-not $needDeploy -and $EnablePrism) {
+    $prismNodeCheck = Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'test -f /content/ComfyUI/custom_nodes/Comfyui-Prism-T8/__init__.py && echo PRISM_NODE_OK || echo PRISM_NODE_MISSING'"
+    if ($prismNodeCheck.Output -notmatch 'PRISM_NODE_OK') {
+        Write-Host "[Prism] 检测到已有实例尚未安装 Comfyui-Prism-T8，正在在线补装节点..." -ForegroundColor Yellow
+        Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'bash /content/ai-video-scripts/install-custom-nodes.sh prism'" -Stream | Out-Null
+    }
+    if (-not $SkipModels) {
+        Write-Host "[Prism] 校验/按需补齐腾讯 Prism 权重与官方工作流（跳过 Drive 已有文件）..." -ForegroundColor Yellow
+        Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'bash /content/ai-video-scripts/download-prism-models.sh'" -Stream | Out-Null
+    }
+}
+
+$warmH3Flag = if ($SkipMiniMaxH3) { "false" } else { "true" }
+$warmPrismFlag = if ($EnablePrism) { "true" } else { "false" }
 if (-not $NoWarmCache) {
-    $ref2vaFlag = if ($CacheRef2VA) { "true" } else { "false" }
-    Write-Host "检查并按需预热 4 个核心 H3 权重到 Colab 本地高速盘 (/content/model-cache/)..." -ForegroundColor Yellow
-    Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'CACHE_REF2VA=$ref2vaFlag bash /content/ai-video-scripts/warm-model-cache.sh'" -Stream | Out-Null
+    if ($warmH3Flag -ne "true" -and $warmPrismFlag -ne "true") {
+        Write-Host "未启用需要预热的模型组，跳过本地高速盘预热。" -ForegroundColor DarkGray
+    } else {
+        $ref2vaFlag = if ($CacheRef2VA) { "true" } else { "false" }
+        Write-Host "检查并按需预热已选模型权重 (MiniMaxH3=$warmH3Flag, Prism=$warmPrismFlag) 到 Colab 本地高速盘 (/content/model-cache/)..." -ForegroundColor Yellow
+        Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'WARM_H3=$warmH3Flag WARM_PRISM=$warmPrismFlag CACHE_REF2VA=$ref2vaFlag bash /content/ai-video-scripts/warm-model-cache.sh'" -Stream | Out-Null
+    }
 }
 
 $projArg = if ($activeProj) { $activeProj } else { "" }

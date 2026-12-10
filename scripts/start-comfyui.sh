@@ -46,6 +46,66 @@ fi
 
 cd "$COMFY_DIR"
 VENV_PY="${COMFY_DIR}/.venv/bin/python"
+VENV_PIP="${COMFY_DIR}/.venv/bin/pip"
+
+# Fast dependency sanity check & self-heal (e.g. after plugin dependency downgrade)
+"$VENV_PY" - "$VENV_PIP" "$COMFY_DIR" << 'PYEOF'
+import importlib.metadata
+import os
+import re
+import subprocess
+import sys
+
+pip_bin, comfy_dir = sys.argv[1:3]
+
+try:
+    import transformers  # noqa: F401
+except ImportError as exc:
+    print(f"[INFO] Healing transformers runtime dependency ({exc})...", flush=True)
+    subprocess.run([pip_bin, "install", "--no-deps", "--upgrade", "huggingface-hub>=2.4.0,<3.0"], check=True)
+
+try:
+    pb_ver = importlib.metadata.version("protobuf")
+    parts = [int(x) for x in re.findall(r"\d+", pb_ver)[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    if tuple(parts) < (4, 25, 8):
+        print(f"[INFO] Healing downgraded protobuf ({pb_ver} -> >=4.25.8)...", flush=True)
+        subprocess.run([pip_bin, "install", "--no-deps", "--upgrade", "protobuf>=4.25.8"], check=True)
+except importlib.metadata.PackageNotFoundError:
+    pass
+
+try:
+    import torchaudio  # noqa: F401
+except Exception as exc:
+    print(f"[INFO] Healing mismatched torchaudio ({exc})...", flush=True)
+    subprocess.run([pip_bin, "install", "--no-deps", "--ignore-installed", "torchaudio"], check=True)
+
+prism_dir = os.path.join(comfy_dir, "custom_nodes", "Comfyui-Prism-T8")
+if os.path.isdir(prism_dir):
+    try:
+        from diffusers import AutoencoderKLWan  # noqa: F401
+    except Exception as exc:
+        print(f"[INFO] Healing diffusers for Comfyui-Prism-T8 ({exc})...", flush=True)
+        subprocess.run([pip_bin, "install", "--no-deps", "--upgrade", "diffusers>=0.38"], check=True)
+    media_py = os.path.join(prism_dir, "prism", "media.py")
+    if os.path.isfile(media_py):
+        with open(media_py, "r", encoding="utf-8") as mf:
+            media_src = mf.read()
+        old_link = "        os.link(temporary, path)"
+        new_link = (
+            "        try:\n"
+            "            os.link(temporary, path)\n"
+            "        except OSError:\n"
+            "            if path.exists():\n"
+            "                raise FileExistsError(path)\n"
+            "            shutil.move(str(temporary), str(path))"
+        )
+        if old_link in media_src and "shutil.move(str(temporary), str(path))" not in media_src:
+            with open(media_py, "w", encoding="utf-8") as mf:
+                mf.write(media_src.replace(old_link, new_link, 1))
+            print("[INFO] Patched Comfyui-Prism-T8/prism/media.py for Google Drive FUSE (os.link fallback)", flush=True)
+PYEOF
 
 nohup "$VENV_PY" main.py \
   --listen "$LISTEN_HOST" \

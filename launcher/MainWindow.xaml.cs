@@ -56,6 +56,7 @@ public partial class MainWindow : Window
     private int? _stuckWslPid;
     private int _currentStage;
     private bool _isLoadingChromeProfiles;
+    private bool _isGuardingComfyModelCheck;
     private readonly bool _isUiInitialized;
 
     private Forms.NotifyIcon? _trayIcon;
@@ -205,6 +206,37 @@ public partial class MainWindow : Window
         UpdateUiForServiceSelection();
     }
 
+    private void OnComfyModelSelectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_isUiInitialized || _isGuardingComfyModelCheck)
+        {
+            return;
+        }
+        if (EnableComfyCheckBox.IsChecked == true &&
+            EnableMiniMaxH3CheckBox.IsChecked != true &&
+            EnablePrismCheckBox.IsChecked != true)
+        {
+            _isGuardingComfyModelCheck = true;
+            try
+            {
+                if (sender is System.Windows.Controls.CheckBox cb)
+                {
+                    cb.IsChecked = true;
+                }
+                else
+                {
+                    EnableMiniMaxH3CheckBox.IsChecked = true;
+                }
+            }
+            finally
+            {
+                _isGuardingComfyModelCheck = false;
+            }
+            AppendLog("[提示] 勾选 ComfyUI 时，MiniMaxH3 与 Prism 至少需要保留一个。", LogLevel.Warning);
+        }
+        UpdateStartButtonEnabled();
+    }
+
     private void OnPortTextChanged(object sender, TextChangedEventArgs e)
     {
         if (!_isUiInitialized)
@@ -216,13 +248,30 @@ public partial class MainWindow : Window
 
     private void UpdateUiForServiceSelection()
     {
-        if (EnableTelaCheckBox == null || EnableComfyCheckBox == null || GpuComboBox == null)
+        if (EnableTelaCheckBox == null || EnableComfyCheckBox == null || GpuComboBox == null ||
+            EnableMiniMaxH3CheckBox == null || EnablePrismCheckBox == null)
         {
             return;
         }
 
         var useTela = EnableTelaCheckBox.IsChecked == true;
         var useComfy = EnableComfyCheckBox.IsChecked == true;
+
+        if (useComfy && EnableMiniMaxH3CheckBox.IsChecked != true && EnablePrismCheckBox.IsChecked != true)
+        {
+            _isGuardingComfyModelCheck = true;
+            try
+            {
+                EnableMiniMaxH3CheckBox.IsChecked = true;
+            }
+            finally
+            {
+                _isGuardingComfyModelCheck = false;
+            }
+        }
+
+        UpdateComfyModelSubOptionsEnabled();
+
         var prevValue = (GpuComboBox.SelectedItem as GpuOptionItem)?.Value;
 
         GpuOptionItem[] options;
@@ -260,15 +309,29 @@ public partial class MainWindow : Window
         UpdateStartButtonEnabled();
     }
 
-    private void UpdateStartButtonEnabled()
+    private void UpdateComfyModelSubOptionsEnabled()
     {
-        if (StartButton == null || EnableTelaCheckBox == null || EnableComfyCheckBox == null)
+        if (EnableMiniMaxH3CheckBox == null || EnablePrismCheckBox == null || EnableComfyCheckBox == null)
         {
             return;
         }
-        var anyService = EnableTelaCheckBox.IsChecked == true || EnableComfyCheckBox.IsChecked == true;
+        var enabled = !_isWorkflowRunning && EnableComfyCheckBox.IsChecked == true;
+        EnableMiniMaxH3CheckBox.IsEnabled = enabled;
+        EnablePrismCheckBox.IsEnabled = enabled;
+    }
+
+    private void UpdateStartButtonEnabled()
+    {
+        if (StartButton == null || EnableTelaCheckBox == null || EnableComfyCheckBox == null ||
+            EnableMiniMaxH3CheckBox == null || EnablePrismCheckBox == null)
+        {
+            return;
+        }
+        var useTela = EnableTelaCheckBox.IsChecked == true;
+        var useComfy = EnableComfyCheckBox.IsChecked == true;
+        var comfyModelsOk = !useComfy || EnableMiniMaxH3CheckBox.IsChecked == true || EnablePrismCheckBox.IsChecked == true;
         var hasWorkspace = !IsLoaded || !string.IsNullOrWhiteSpace(_workspaceRoot);
-        StartButton.IsEnabled = !_isWorkflowRunning && hasWorkspace && anyService;
+        StartButton.IsEnabled = !_isWorkflowRunning && hasWorkspace && (useTela || useComfy) && comfyModelsOk;
     }
 
     private void UpdateServiceButtons()
@@ -380,6 +443,7 @@ public partial class MainWindow : Window
         if (health.IsStuckStopPending)
         {
             _stuckWslPid = health.Pid;
+            WslAlertTitle.Text = "检测到 Windows WSL2 服务 (LxssManager) 卡在 StopPending 状态";
             WslAlertBanner.Visibility = Visibility.Visible;
             WslAlertDetail.Text = $"LxssManager 状态: {health.StateText} (PID: {health.Pid?.ToString() ?? "未知"})。请点击右侧按钮提权修复后再操作。";
             AppendLog($"[告警] Windows LxssManager 卡在 StopPending (PID={health.Pid})，已阻止继续调用 wsl.exe。", LogLevel.Error);
@@ -392,6 +456,22 @@ public partial class MainWindow : Window
         return true;
     }
 
+    private void ShowWslRepairBannerIfNeeded(string errorMessage)
+    {
+        if (string.IsNullOrWhiteSpace(errorMessage))
+        {
+            return;
+        }
+        if (errorMessage.Contains("系统资源不足", StringComparison.Ordinal) ||
+            errorMessage.Contains("退出码 -1", StringComparison.Ordinal) ||
+            errorMessage.Contains("LxssManager", StringComparison.OrdinalIgnoreCase))
+        {
+            WslAlertTitle.Text = "检测到 WSL2 启动异常";
+            WslAlertDetail.Text = $"{errorMessage}\n点击右侧按钮以管理员权限重启 vmcompute / LxssManager 服务；若仍失败请重启电脑。";
+            WslAlertBanner.Visibility = Visibility.Visible;
+        }
+    }
+
     private async void OnFixWslClick(object sender, RoutedEventArgs e)
     {
         if (!WslHealthService.TryLaunchElevatedRestart(_stuckWslPid, out var err))
@@ -400,11 +480,11 @@ public partial class MainWindow : Window
             return;
         }
 
-        AppendLog("已拉起管理员权限窗口修复 LxssManager，2 秒后重新检测...", LogLevel.Warning);
-        await Task.Delay(2500);
+        AppendLog("已拉起管理员权限窗口重启 vmcompute / LxssManager，3 秒后重新检测...", LogLevel.Warning);
+        await Task.Delay(3000);
         if (await CheckWslHealthAsync())
         {
-            AppendLog("LxssManager 服务已恢复正常。", LogLevel.Success);
+            AppendLog("WSL2 (vmcompute / LxssManager) 服务已恢复，请重新点击【检查实例】或【一键启动】。", LogLevel.Success);
             SetBadge("待命", "#E5E7EB", "#374151");
         }
     }
@@ -636,6 +716,8 @@ public partial class MainWindow : Window
                 if (!string.IsNullOrWhiteSpace(resolvedSession)) comfyArgs.Add($"-ReuseSession {resolvedSession}");
                 if (skipWarm) comfyArgs.Add("-NoWarmCache");
                 if (skipModels) comfyArgs.Add("-SkipModels");
+                if (EnableMiniMaxH3CheckBox.IsChecked != true) comfyArgs.Add("-SkipMiniMaxH3");
+                if (EnablePrismCheckBox.IsChecked == true) comfyArgs.Add("-EnablePrism");
 
                 var argStr = string.Join(" ", comfyArgs);
                 AppendLog($"[ComfyUI] 开始执行 start.ps1 {argStr}", LogLevel.Info);
@@ -743,6 +825,7 @@ public partial class MainWindow : Window
             }
             SetBadge("异常", "#FEE2E2", "#991B1B");
             AppendLog($"启动流程发生异常: {ex.Message}", LogLevel.Error);
+            ShowWslRepairBannerIfNeeded(ex.Message);
         }
         finally
         {
@@ -955,6 +1038,7 @@ public partial class MainWindow : Window
         {
             SetBadge("停止异常", "#FEE2E2", "#991B1B");
             AppendLog($"停止过程发生异常: {ex.Message}", LogLevel.Error);
+            ShowWslRepairBannerIfNeeded(ex.Message);
             return false;
         }
         finally
@@ -1305,6 +1389,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             AppendLog($"[检查实例] 查询失败: {ex.Message}", LogLevel.Error);
+            ShowWslRepairBannerIfNeeded(ex.Message);
             System.Windows.MessageBox.Show(
                 $"查询 Colab 活跃实例失败：\n{ex.Message}",
                 "检查实例失败",
@@ -1702,6 +1787,7 @@ public partial class MainWindow : Window
         _isWorkflowRunning = running;
         EnableTelaCheckBox.IsEnabled = !running;
         EnableComfyCheckBox.IsEnabled = !running;
+        UpdateComfyModelSubOptionsEnabled();
         TelaPortTextBox.IsEnabled = !running;
         ComfyPortTextBox.IsEnabled = !running;
         GpuComboBox.IsEnabled = !running;
