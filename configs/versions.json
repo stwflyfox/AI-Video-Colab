@@ -132,6 +132,27 @@
         "min_bytes": 700000000,
         "required": true
       }
+    },
+    "distill_loras": {
+      "repo_id": "Kijai/WanVideo_comfy",
+      "revision": "8260d429d19fd7a72304cad059160b95d843913f",
+      "license_name": "Apache-2.0",
+      "files": {
+        "lightx2v_high_4step": {
+          "rfilename": "LoRAs/Wan22_Lightx2v/Wan_2_2_I2V_A14B_HIGH_lightx2v_4step_lora_260412_rank_256_fp16.safetensors",
+          "target_subdir": "loras",
+          "min_bytes": 500000000,
+          "sha256": "6beb9e6fbd0e72d01763a537b32a0687816e88611a0252f0c438bcec88952afc",
+          "required": true
+        },
+        "lightx2v_low_4step": {
+          "rfilename": "LoRAs/Wan22_Lightx2v/Wan_2_2_I2V_A14B_LOW_lightx2v_4step_lora_260412_rank_256_fp16.safetensors",
+          "target_subdir": "loras",
+          "min_bytes": 500000000,
+          "sha256": "3723c455cbfc4f39a028fd8b93689e0357fe78c39fc8f1ae8de9fc98825cd167",
+          "required": true
+        }
+      }
     }
   },
   "custom_nodes": {

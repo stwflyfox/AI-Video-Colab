@@ -55,8 +55,28 @@ public sealed class TunnelService : IDisposable
     }
 
     public event Action<int, string?>? TunnelExited;
+    public event Action<string?, string>? TunnelFatalStopped;
     public event Action<int, string>? TunnelReconnecting;
     public event Action<string>? TunnelReconnected;
+
+    private static string? DetectFatalTunnelError(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return null;
+        if (line.Contains("Endpoint not found", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("HTTP 404", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("not found on server", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("No such session", StringComparison.OrdinalIgnoreCase))
+        {
+            return "云端实例已释放或失效（HTTP 404 / Endpoint not found）";
+        }
+        if (line.Contains("HTTP 401", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("HTTP 403", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("Forbidden", StringComparison.OrdinalIgnoreCase))
+        {
+            return "云端会话权限或凭证已失效（HTTP 401/403）";
+        }
+        return null;
+    }
 
     public void StartTunnel(string sessionName, IReadOnlyList<PortForwardSpec> forwards, Action<string, bool> onLog)
     {
@@ -121,18 +141,32 @@ public sealed class TunnelService : IDisposable
         };
 
         var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        string? fatalReason = null;
         proc.OutputDataReceived += (_, e) =>
         {
-            if (!string.IsNullOrEmpty(e.Data)) onLog($"[隧道] {e.Data}", false);
+            if (!string.IsNullOrEmpty(e.Data))
+            {
+                var detected = DetectFatalTunnelError(e.Data);
+                if (detected != null) Interlocked.CompareExchange(ref fatalReason, detected, null);
+                onLog($"[隧道] {e.Data}", false);
+            }
         };
         proc.ErrorDataReceived += (_, e) =>
         {
-            if (!string.IsNullOrEmpty(e.Data)) onLog($"[隧道] {e.Data}", true);
+            if (!string.IsNullOrEmpty(e.Data))
+            {
+                var detected = DetectFatalTunnelError(e.Data);
+                if (detected != null) Interlocked.CompareExchange(ref fatalReason, detected, null);
+                onLog($"[隧道] {e.Data}", true);
+            }
         };
         proc.Exited += (_, _) =>
         {
+            // Flush async stdout/stderr callbacks so fatal error lines are observed before reconnect decision
+            try { proc.WaitForExit(); } catch { }
             int code = -1;
             try { code = proc.ExitCode; } catch { }
+            var fatal = Volatile.Read(ref fatalReason);
             bool shouldReconnect = false;
             lock (_sync)
             {
@@ -140,7 +174,11 @@ public sealed class TunnelService : IDisposable
                 {
                     _tunnelProc = null;
                 }
-                if (!_userStopped && EnableAutoReconnect && gen == _generation && !reconCt.IsCancellationRequested)
+                if (fatal != null && gen == _generation)
+                {
+                    _reconnectCts?.Cancel();
+                }
+                else if (!_userStopped && EnableAutoReconnect && gen == _generation && !reconCt.IsCancellationRequested)
                 {
                     if ((DateTime.UtcNow - _lastConnectedUtc).TotalSeconds > 30)
                     {
@@ -154,7 +192,12 @@ public sealed class TunnelService : IDisposable
                 }
             }
 
-            if (shouldReconnect)
+            if (fatal != null)
+            {
+                onLog($"[隧道] 检测到{fatal}，已自动停止重连。", true);
+                TunnelFatalStopped?.Invoke(sessionName, fatal);
+            }
+            else if (shouldReconnect)
             {
                 _ = Task.Run(() => AutoReconnectAsync(sessionName, forwards, gen, _reconnectAttempt, reconCt));
             }

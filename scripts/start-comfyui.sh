@@ -49,14 +49,16 @@ VENV_PY="${COMFY_DIR}/.venv/bin/python"
 VENV_PIP="${COMFY_DIR}/.venv/bin/pip"
 
 # Fast dependency sanity check & self-heal (e.g. after plugin dependency downgrade)
-"$VENV_PY" - "$VENV_PIP" "$COMFY_DIR" << 'PYEOF'
+"$VENV_PY" - "$VENV_PIP" "$COMFY_DIR" "$AI_STUDIO" << 'PYEOF'
+import glob
 import importlib.metadata
+import json
 import os
 import re
 import subprocess
 import sys
 
-pip_bin, comfy_dir = sys.argv[1:3]
+pip_bin, comfy_dir, ai_studio = sys.argv[1:4]
 
 try:
     import transformers  # noqa: F401
@@ -105,6 +107,28 @@ if os.path.isdir(prism_dir):
             with open(media_py, "w", encoding="utf-8") as mf:
                 mf.write(media_src.replace(old_link, new_link, 1))
             print("[INFO] Patched Comfyui-Prism-T8/prism/media.py for Google Drive FUSE (os.link fallback)", flush=True)
+    wf_glob = os.path.join(ai_studio, "ComfyUI", "user", "default", "workflows", "Prism", "0[6-9]_*.json")
+    for wf_path in sorted(glob.glob(wf_glob)):
+        try:
+            with open(wf_path, "r", encoding="utf-8") as wf:
+                data = json.load(wf)
+            changed = False
+            for node in data.get("nodes", []):
+                if node.get("type") == "PrismAcceleratedSampler":
+                    wv = node.get("widgets_values")
+                    if isinstance(wv, list) and len(wv) >= 12:
+                        if float(wv[10]) == 18.0:
+                            wv[10] = 72.0
+                            changed = True
+                        if float(wv[11]) in (20.0, 128.0):
+                            wv[11] = 96.0
+                            changed = True
+            if changed:
+                with open(wf_path, "w", encoding="utf-8") as wf:
+                    json.dump(data, wf, ensure_ascii=False, indent=2)
+                print(f"[INFO] Tuned FreeVideo memory budget (72G VRAM / 96G RAM): {os.path.basename(wf_path)}", flush=True)
+        except Exception as exc:
+            print(f"[WARN] Skipped FreeVideo budget tune for {wf_path}: {exc}", flush=True)
 PYEOF
 
 nohup "$VENV_PY" main.py \

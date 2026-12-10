@@ -70,6 +70,7 @@ public partial class MainWindow : Window
         InitializeTrayIcon();
 
         _tunnel.TunnelExited += OnTunnelExited;
+        _tunnel.TunnelFatalStopped += OnTunnelFatalStopped;
         _tunnel.TunnelReconnecting += OnTunnelReconnecting;
         _tunnel.TunnelReconnected += OnTunnelReconnected;
         _statusRefreshTimer.Interval = TimeSpan.FromMinutes(10);
@@ -1778,6 +1779,24 @@ public partial class MainWindow : Window
                 FreeVramButton.IsEnabled = false;
                 AppendLog($"SSH 隧道已断开 (exit={exitCode}, session={sessionName ?? "--"})。", LogLevel.Warning);
                 SetBadge("隧道已断开", "#FEF3C7", "#92400E");
+            }
+        });
+    }
+
+    private void OnTunnelFatalStopped(string? sessionName, string reason)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!_isWorkflowRunning)
+            {
+                _statusRefreshTimer.Stop();
+                StopGpuUptimeClock();
+                FreeVramButton.IsEnabled = false;
+                SessionPillText.Text = "显卡: --";
+                VramPillText.Text = "显存: --";
+                AppendLog($"{reason} ({sessionName ?? "--"})，已停止重连；如需继续使用，请直接点击【一键启动】重新申请显卡。", LogLevel.Error);
+                SetBadge("实例已释放", "#FEE2E2", "#991B1B");
+                _ = RefreshStatusAsync(isAuto: true);
             }
         });
     }
