@@ -81,7 +81,28 @@ function Invoke-WslBash {
         [switch]$Stream
     )
     Ensure-WslDistroRunning
-    $fullCmd = "export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=`$HOME/.local/bin/open-chrome-wsl PYTHONUNBUFFERED=1`n$Command`n"
+    $effectiveCommand = $Command
+    $muxHeader = ""
+    if ($env:AI_VIDEO_SSH_MUX_SOCK -and $env:AI_VIDEO_SSH_MUX_SESSION) {
+        $muxSockEsc = $env:AI_VIDEO_SSH_MUX_SOCK.Replace("'", "'""'""'")
+        $muxSessEsc = $env:AI_VIDEO_SSH_MUX_SESSION.Replace("'", "'""'""'")
+        $muxHeader = @"
+export AI_VIDEO_SSH_MUX_SOCK='$muxSockEsc' AI_VIDEO_SSH_MUX_SESSION='$muxSessEsc'
+_ai_video_colab() {
+  if [ "`${1:-}" = "ssh" ] && [ "`${2:-}" = "-s" ] && [ "`${3:-}" = "`$AI_VIDEO_SSH_MUX_SESSION" ] && [ "`${4:-}" = "--" ] && [ -S "`$AI_VIDEO_SSH_MUX_SOCK" ]; then
+    shift 4
+    if ssh -S "`$AI_VIDEO_SSH_MUX_SOCK" -O check root@colab >/dev/null 2>&1; then
+      ssh -S "`$AI_VIDEO_SSH_MUX_SOCK" -T -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@colab "cd /content 2>/dev/null; `$*"
+      return `$?
+    fi
+  fi
+  "`$HOME/.local/bin/colab" "`$@"
+}
+
+"@
+        $effectiveCommand = $effectiveCommand.Replace('$HOME/.local/bin/colab', '_ai_video_colab')
+    }
+    $fullCmd = "export PATH=`$HOME/.local/bin:`$PATH SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring BROWSER=`$HOME/.local/bin/open-chrome-wsl PYTHONUNBUFFERED=1`n$muxHeader$effectiveCommand`n"
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($fullCmd.Replace("`r`n", "`n")))
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"

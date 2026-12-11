@@ -59,6 +59,16 @@ public sealed class TunnelService : IDisposable
     public event Action<int, string>? TunnelReconnecting;
     public event Action<string>? TunnelReconnected;
 
+    public static string GetMuxSocketPath(string sessionName)
+    {
+        var sb = new StringBuilder(sessionName.Length);
+        foreach (var ch in sessionName)
+        {
+            sb.Append(char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_');
+        }
+        return $"/tmp/ai_video_mux_{sb}.sock";
+    }
+
     private static string? DetectFatalTunnelError(string line)
     {
         if (string.IsNullOrWhiteSpace(line)) return null;
@@ -116,12 +126,15 @@ public sealed class TunnelService : IDisposable
             .Distinct()
             .Select(p => $"-L 127.0.0.1:{p}:127.0.0.1:{p}"));
 
+        var muxSock = GetMuxSocketPath(sessionName);
         var script =
             "export PATH=\"$HOME/.local/bin:$PATH\" " +
             "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt " +
             "PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring " +
             "BROWSER=\"$HOME/.local/bin/open-chrome-wsl\"\n" +
+            $"rm -f \"{muxSock}\" 2>/dev/null || true\n" +
             $"exec ssh -N {forwardArgs} " +
+            $"-o ControlMaster=yes -o \"ControlPath={muxSock}\" -o ControlPersist=no " +
             $"-o \"ProxyCommand=$HOME/.local/bin/colab ssh --proxy-mode -s {sessionName}\" " +
             "-o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes " +
             "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@colab\n";
@@ -409,9 +422,11 @@ public sealed class TunnelService : IDisposable
             return;
         }
 
+        var muxSock = GetMuxSocketPath(sessionName);
         var cleanupScript =
             $"pkill -f \"[c]olab ssh --proxy-mode -s {sessionName}\" 2>/dev/null || true\n" +
-            $"pkill -f \"[s]sh -N -L .* -s {sessionName}\" 2>/dev/null || true\n";
+            $"pkill -f \"[s]sh -N -L .* -s {sessionName}\" 2>/dev/null || true\n" +
+            $"rm -f \"{muxSock}\" 2>/dev/null || true\n";
         var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(cleanupScript));
 
         try

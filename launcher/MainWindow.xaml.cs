@@ -665,6 +665,13 @@ public partial class MainWindow : Window
 
             // 2. Serially run start1.ps1 (Tela) and/or start.ps1 (ComfyUI) sharing the same session
             string? resolvedSession = reuseSessionArg;
+            var forwards = new List<PortForwardSpec>();
+            if (useTela) forwards.Add(new PortForwardSpec(LauncherModeKind.TelaStudio, "Tela-H3-Studio", telaPort, ModeCatalog.TelaStudio.HealthPath));
+            if (useComfy) forwards.Add(new PortForwardSpec(LauncherModeKind.ComfyUI, "ComfyUI", comfyPort, ModeCatalog.ComfyUI.HealthPath));
+
+            var openedPorts = new HashSet<int>();
+            bool earlyTunnelStarted = false;
+            bool telaEarlyReady = false;
 
             if (useTela)
             {
@@ -701,6 +708,39 @@ public partial class MainWindow : Window
 
                 resolvedSession = SessionConfigReader.ReadActiveSession(_workspaceRoot, ModeCatalog.TelaStudio);
                 RefreshSessionLabel(resolvedSession);
+
+                // 双选 Tela + ComfyUI 时：Tela 部署完毕立即建立共享 ControlMaster 隧道并先打开 Tela 网页，
+                // 后续 start.ps1 透明复用同一条 SSH 通道部署 ComfyUI，避免 Colab 单 SSH 429 冲突。
+                if (useComfy && !string.IsNullOrWhiteSpace(resolvedSession))
+                {
+                    var earlyPortDesc = string.Join(" + ", forwards.Select(f => $"{f.DisplayName}:{f.Port}"));
+                    SetStage(7, $"Tela 已部署，正在先建立共享隧道并打开 Tela ({earlyPortDesc})...");
+                    AppendLog($"[Tela-H3-Studio] 远端部署已完成，正在建立共享单通道 SSH 隧道 -> {earlyPortDesc}，随后后台继续部署 ComfyUI...", LogLevel.Info);
+
+                    _tunnel.StartTunnel(resolvedSession, forwards, (line, isErr) =>
+                        Dispatcher.BeginInvoke(() => AppendLog(line, isErr ? LogLevel.Warning : LogLevel.Info)));
+                    earlyTunnelStarted = true;
+
+                    telaEarlyReady = await _tunnel.WaitForHttpReadyAsync(
+                        $"http://127.0.0.1:{telaPort}{ModeCatalog.TelaStudio.HealthPath}",
+                        TimeSpan.FromSeconds(60),
+                        ct);
+
+                    if (telaEarlyReady)
+                    {
+                        var telaUrl = $"http://127.0.0.1:{telaPort}";
+                        AppendLog($"[Tela-H3-Studio] 已就绪 ({telaUrl})，先为您打开 Tela 网页，后台继续部署 ComfyUI...", LogLevel.Success);
+                        if (autoChrome)
+                        {
+                            OpenBrowserForUrl(telaUrl);
+                            openedPorts.Add(telaPort);
+                        }
+                    }
+                    else
+                    {
+                        AppendLog($"[Tela-H3-Studio] 共享隧道暂未在 60 秒内返回就绪响应，继续部署 ComfyUI 后统一重试探测。", LogLevel.Warning);
+                    }
+                }
             }
 
             if (useComfy)
@@ -720,6 +760,16 @@ public partial class MainWindow : Window
                 if (EnableMiniMaxH3CheckBox.IsChecked != true) comfyArgs.Add("-SkipMiniMaxH3");
                 if (EnablePrismCheckBox.IsChecked == true) comfyArgs.Add("-EnablePrism");
 
+                IReadOnlyDictionary<string, string>? comfyExtraEnv = null;
+                if (earlyTunnelStarted && _tunnel.IsTunnelRunning && !string.IsNullOrWhiteSpace(resolvedSession))
+                {
+                    comfyExtraEnv = new Dictionary<string, string>
+                    {
+                        ["AI_VIDEO_SSH_MUX_SOCK"] = TunnelService.GetMuxSocketPath(resolvedSession),
+                        ["AI_VIDEO_SSH_MUX_SESSION"] = resolvedSession
+                    };
+                }
+
                 var argStr = string.Join(" ", comfyArgs);
                 AppendLog($"[ComfyUI] 开始执行 start.ps1 {argStr}", LogLevel.Info);
                 var rcComfy = await _runner.RunPowerShellScriptAsync(
@@ -727,13 +777,23 @@ public partial class MainWindow : Window
                     ModeCatalog.ComfyUI.StartScript,
                     argStr,
                     HandleScriptLogLine,
-                    ct);
+                    ct,
+                    comfyExtraEnv);
                 DriveAuthBanner.Visibility = Visibility.Collapsed;
 
                 if (rcComfy != 0)
                 {
-                    SetBadge("启动失败", "#FEE2E2", "#991B1B");
-                    AppendLog($"start.ps1 退出码非零 ({rcComfy})，已中止启动。", LogLevel.Error);
+                    if (telaEarlyReady && _tunnel.IsTunnelRunning)
+                    {
+                        SetBadge("部分就绪", "#FEF3C7", "#92400E");
+                        AppendLog($"start.ps1 退出码非零 ({rcComfy})，ComfyUI 启动失败，但 Tela-H3-Studio (http://127.0.0.1:{telaPort}) 保持运行可用。", LogLevel.Warning);
+                        shouldStartAutoStatusRefresh = true;
+                    }
+                    else
+                    {
+                        SetBadge("启动失败", "#FEE2E2", "#991B1B");
+                        AppendLog($"start.ps1 退出码非零 ({rcComfy})，已中止启动。", LogLevel.Error);
+                    }
                     return;
                 }
 
@@ -751,17 +811,21 @@ public partial class MainWindow : Window
                 return;
             }
 
-            // 3. Build single shared multi-port SSH tunnel
-            var forwards = new List<PortForwardSpec>();
-            if (useTela) forwards.Add(new PortForwardSpec(LauncherModeKind.TelaStudio, "Tela-H3-Studio", telaPort, ModeCatalog.TelaStudio.HealthPath));
-            if (useComfy) forwards.Add(new PortForwardSpec(LauncherModeKind.ComfyUI, "ComfyUI", comfyPort, ModeCatalog.ComfyUI.HealthPath));
-
+            // 3. Build single shared multi-port SSH tunnel (reuse early tunnel if already alive)
             var portDesc = string.Join(" + ", forwards.Select(f => $"{f.DisplayName}:{f.Port}"));
-            SetStage(7, $"正在建立共享 SSH 隧道 ({portDesc} | {resolvedSession})...");
-            AppendLog($"远端服务已就绪，正在建立共享单通道 SSH 隧道 -> {portDesc} (会话: {resolvedSession})", LogLevel.Info);
+            if (!earlyTunnelStarted || !_tunnel.IsTunnelRunning)
+            {
+                SetStage(7, $"正在建立共享 SSH 隧道 ({portDesc} | {resolvedSession})...");
+                AppendLog($"远端服务已就绪，正在建立共享单通道 SSH 隧道 -> {portDesc} (会话: {resolvedSession})", LogLevel.Info);
 
-            _tunnel.StartTunnel(resolvedSession, forwards, (line, isErr) =>
-                Dispatcher.BeginInvoke(() => AppendLog(line, isErr ? LogLevel.Warning : LogLevel.Info)));
+                _tunnel.StartTunnel(resolvedSession, forwards, (line, isErr) =>
+                    Dispatcher.BeginInvoke(() => AppendLog(line, isErr ? LogLevel.Warning : LogLevel.Info)));
+            }
+            else
+            {
+                SetStage(7, $"复用共享 SSH 隧道 ({portDesc} | {resolvedSession})...");
+                AppendLog($"共享单通道 SSH 隧道持续在线 ({portDesc})，正在确认全部端口就绪...", LogLevel.Info);
+            }
 
             // 4. Wait for HTTP readiness of all enabled services in parallel
             SetStage(8, $"等待本地端口服务响应 ({portDesc})...");
@@ -804,7 +868,10 @@ public partial class MainWindow : Window
             {
                 foreach (var spec in readySpecs)
                 {
-                    OpenBrowserForUrl($"http://127.0.0.1:{spec.Port}");
+                    if (openedPorts.Add(spec.Port))
+                    {
+                        OpenBrowserForUrl($"http://127.0.0.1:{spec.Port}");
+                    }
                 }
             }
             shouldStartAutoStatusRefresh = true;

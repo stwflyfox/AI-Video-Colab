@@ -65,7 +65,8 @@ public sealed class ProcessRunner
         string scriptFileName,
         string arguments,
         Action<string, bool> onLine,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyDictionary<string, string>? extraEnv = null)
     {
         var fullScriptPath = Path.Combine(workspaceRoot, scriptFileName);
         if (!File.Exists(fullScriptPath))
@@ -95,6 +96,13 @@ public sealed class ProcessRunner
         };
         psi.Environment["PYTHONUNBUFFERED"] = "1";
         psi.Environment["AI_VIDEO_GUI"] = "1";
+        if (extraEnv != null)
+        {
+            foreach (var kv in extraEnv)
+            {
+                psi.Environment[kv.Key] = kv.Value;
+            }
+        }
 
         return await ExecuteProcessAsync(psi, onLine, ct);
     }

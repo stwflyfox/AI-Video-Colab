@@ -99,7 +99,14 @@ hot_rel_paths = [
     fl2va_rel,
     "vae/minimax_h3_video_vae_int8_convrot.safetensors",
     "vae/minimax_h3_audio_vae_fp32.safetensors",
+    "vae/ostris_h3_image_vae_fp16.safetensors",
+    "loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
 ]
+if use_high_precision and not skip_blackwell_nvfp4:
+    hot_rel_paths.extend([
+        "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "diffusion_models/minimax-h3-ref2va-nvfp4.safetensors",
+    ])
 if cache_ref2va:
     hot_rel_paths.append(ref2va_rel)
 
@@ -230,20 +237,20 @@ def should_expose_in_tela_view(sub, fname):
         return False, f"Blackwell-only NVFP4 on sm_{cc_str.replace('.', '')}"
     if sub == "text_encoders":
         if use_high_precision:
-            # G4: enforce INT8 when available (hide INT4 & NVFP4 from Tela view; ComfyUI cache unaffected)
-            if has_qwen_int8 and ("int4" in low or "nvfp4" in low):
-                return False, "G4 tier uses INT8 text encoder"
+            # G4 (Blackwell sm_120): expose both INT8 and NVFP4; hide INT4
+            if has_qwen_int8 and "int4" in low:
+                return False, "G4 tier uses INT8/NVFP4 text encoder"
         else:
             # L4: enforce INT4 when available (hide 25GiB INT8 & NVFP4 to avoid 24GB VRAM OOM)
             if has_qwen_int4 and ("int8" in low or "nvfp4" in low):
                 return False, "L4 tier uses INT4 text encoder"
     elif sub == "diffusion_models":
         if use_high_precision:
-            # G4: enforce INT8 DiT for fl2va/ref2va when available
-            if has_fl2va_int8 and "fl2va" in low and ("int4" in low or "nvfp4" in low):
-                return False, "G4 tier uses INT8 FL2VA DiT"
-            if has_ref2va_int8 and "ref2va" in low and ("int4" in low or "nvfp4" in low):
-                return False, "G4 tier uses INT8 Ref2VA DiT"
+            # G4 (Blackwell sm_120): expose both INT8 and NVFP4; hide INT4
+            if has_fl2va_int8 and "fl2va" in low and "int4" in low:
+                return False, "G4 tier uses INT8/NVFP4 FL2VA DiT"
+            if has_ref2va_int8 and "ref2va" in low and "int4" in low:
+                return False, "G4 tier uses INT8/NVFP4 Ref2VA DiT"
         else:
             # L4: enforce INT4 DiT for fl2va/ref2va when available
             if has_fl2va_int4 and "fl2va" in low and ("int8" in low or "nvfp4" in low):

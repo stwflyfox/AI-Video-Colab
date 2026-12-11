@@ -99,13 +99,23 @@
       "min_bytes": 11000000000,
       "required": false
     },
+    "dit_ref2va_nvfp4": {
+      "repo_id": "sfumato-ai/MiniMax-H3-NVFP4",
+      "rfilename": "dit/minimax-h3-ref2va-nvfp4.safetensors",
+      "target_subdir": "diffusion_models",
+      "target_name": "minimax-h3-ref2va-nvfp4.safetensors",
+      "min_bytes": 12000000000,
+      "required": true,
+      "tier": "g4"
+    },
     "image_vae_2d": {
       "repo_id": "ostris/ostris_h3_image_vae",
       "rfilename": "ostris_h3_image_vae_fp16.safetensors",
       "target_subdir": "vae",
       "target_name": "ostris_h3_image_vae_fp16.safetensors",
       "min_bytes": 1000000000,
-      "required": false
+      "required": true,
+      "tier": "all"
     },
     "lora_lightx2v_fl2va_8step": {
       "repo_id": "Comfy-Org/MiniMax-H3",
@@ -121,7 +131,8 @@
       "target_subdir": "loras",
       "target_name": "pika_h3_flex_ref2va_v1_bf16.safetensors",
       "min_bytes": 1800000000,
-      "required": false
+      "required": true,
+      "tier": "all"
     },
     "lora_pika_fl2va_6step": {
       "repo_id": "Comfy-Org/MiniMax-H3",
