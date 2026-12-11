@@ -62,25 +62,42 @@
         "rfilename": "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
         "target_subdir": "loras",
         "min_bytes": 1800000000,
-        "required": false
+        "required": true
       },
       "lora_fl2v_turbo_4step": {
         "rfilename": "loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
         "target_subdir": "loras",
         "min_bytes": 1800000000,
-        "required": false
+        "required": true
       },
       "lora_ref2v_turbo_4step": {
         "rfilename": "loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
         "target_subdir": "loras",
         "min_bytes": 1800000000,
-        "required": false
+        "required": true
       },
       "controlnet_union": {
         "rfilename": "model_patches/minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors",
         "target_subdir": "model_patches",
         "min_bytes": 2100000000,
-        "required": false
+        "required": true
+      }
+    },
+    "controlnet_preprocessors": {
+      "repo_id": "Comfy-Org/SDPose",
+      "files": {
+        "sdpose_wholebody_fp16": {
+          "rfilename": "checkpoints/sdpose_wholebody_fp16.safetensors",
+          "target_subdir": "checkpoints",
+          "min_bytes": 1800000000,
+          "required": true
+        },
+        "rt_detr_v4_x_hgnet_fp16": {
+          "rfilename": "diffusion_models/rt_detr_v4-x-hgnet_fp16.safetensors",
+          "target_subdir": "diffusion_models",
+          "min_bytes": 100000000,
+          "required": true
+        }
       }
     }
   },

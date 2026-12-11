@@ -44,6 +44,12 @@ h3_rel_paths = [
     "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
     "vae/minimax_h3_video_vae_int8_convrot.safetensors",
     "vae/minimax_h3_audio_vae_fp32.safetensors",
+    "model_patches/minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors",
+    "loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+    "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+    "loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+    "checkpoints/sdpose_wholebody_fp16.safetensors",
+    "diffusion_models/rt_detr_v4-x-hgnet_fp16.safetensors",
 ]
 if cache_ref2va:
     h3_rel_paths.append("diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors")
@@ -56,6 +62,8 @@ prism_rel_paths = [
     "text_encoders/prism_alpha_text_encoder_int8_convrot.safetensors",
     "vae/prism_alpha_video_vae_bf16.safetensors",
     "vae/prism_alpha_audio_vae_bf16.safetensors",
+    "loras/Wan_2_2_I2V_A14B_HIGH_lightx2v_4step_lora_260412_rank_256_fp16.safetensors",
+    "loras/Wan_2_2_I2V_A14B_LOW_lightx2v_4step_lora_260412_rank_256_fp16.safetensors",
 ]
 
 def verify_safetensors(path, expected_size):
@@ -188,18 +196,26 @@ extra_yaml = os.path.join(comfy_dir, "extra_model_paths.yaml")
 if cached_count > 0 and os.path.isfile(extra_yaml):
     with open(extra_yaml, "r", encoding="utf-8") as f:
         content = f.read()
+    block = (
+        "\nlocal_model_cache:\n"
+        f"    base_path: {cache_root}/\n"
+        "    is_default: true\n"
+        "    checkpoints: models/checkpoints/\n"
+        "    diffusion_models: models/diffusion_models/\n"
+        "    text_encoders: models/text_encoders/\n"
+        "    vae: models/vae/\n"
+        "    loras: models/loras/\n"
+        "    model_patches: models/model_patches/\n"
+    )
     if "local_model_cache:" not in content:
         # Append with is_default: true so folder_paths.add_model_folder_path inserts it at index 0
         # ahead of ai_studio_drive while keeping all other Drive models discoverable.
-        block = (
-            "\nlocal_model_cache:\n"
-            f"    base_path: {cache_root}/\n"
-            "    is_default: true\n"
-            "    diffusion_models: models/diffusion_models/\n"
-            "    text_encoders: models/text_encoders/\n"
-            "    vae: models/vae/\n"
-        )
         with open(extra_yaml, "w", encoding="utf-8") as f:
             f.write(content.rstrip() + "\n" + block)
         print("[CACHE CONFIG] Enabled local_model_cache priority in /content/ComfyUI/extra_model_paths.yaml", flush=True)
+    elif "model_patches: models/model_patches/" not in content or "checkpoints: models/checkpoints/" not in content:
+        base_part = content.split("\nlocal_model_cache:", 1)[0].rstrip()
+        with open(extra_yaml, "w", encoding="utf-8") as f:
+            f.write(base_part + "\n" + block)
+        print("[CACHE CONFIG] Upgraded local_model_cache subdirs (checkpoints/loras/model_patches) in extra_model_paths.yaml", flush=True)
 PYEOF

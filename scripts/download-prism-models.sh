@@ -144,56 +144,28 @@ with open(manifest_path, "w", encoding="utf-8") as f:
 print("[INFO] Wrote Prism manifest:", manifest_path)
 PYEOF
 
-# Sync official Prism ComfyUI example workflows & reference image into Drive (preserve existing files)
+# Sync default Prism reference image into Drive (preserve existing files; English example workflows are replaced by Chinese suite)
 PRISM_EXAMPLES="${COMFY_DIR}/custom_nodes/Comfyui-Prism-T8/examples"
 if [[ -d "$PRISM_EXAMPLES" ]]; then
-  WF_DEST="${AI_STUDIO}/ComfyUI/user/default/workflows/Prism"
-  mkdir -p "$WF_DEST" "${AI_STUDIO}/assets"
-  shopt -s nullglob
-  for wf in "${PRISM_EXAMPLES}"/0[1-9]_*.json; do
-    base_wf="$(basename "$wf")"
-    if [[ ! -f "${WF_DEST}/${base_wf}" ]]; then
-      "$VENV_PY" - "$wf" "${WF_DEST}/${base_wf}" << 'PYEOF'
-import json
-import os
-import re
-import sys
-
-src_path, dst_path = sys.argv[1:3]
-stem = os.path.splitext(os.path.basename(dst_path))[0]
-with open(src_path, "r", encoding="utf-8") as f:
-    data = json.load(f)
-for node in data.get("nodes", []):
-    ntype = node.get("type")
-    wv = node.get("widgets_values")
-    if ntype == "PrismSaveVideo" and isinstance(wv, list) and len(wv) >= 2:
-        wv[1] = f"video/Prism_{stem}"
-    elif ntype == "PrismSparseOptions" and isinstance(wv, list) and len(wv) >= 5:
-        wv[0] = False
-        wv[2] = "fixed"
-        if isinstance(wv[4], str):
-            wv[4] = re.sub(r'"enable_bsa_v2a"\s*:\s*true', '"enable_bsa_v2a": false', wv[4])
-    elif ntype == "PrismNativeSampler" and isinstance(wv, list) and len(wv) >= 17:
-        if stem.startswith("04_"):
-            wv[4], wv[5], wv[6], wv[8] = 1280, 720, 121, 30
-        elif stem.startswith("05_"):
-            wv[4], wv[5], wv[6], wv[8] = 848, 480, 49, 25
-        else:
-            wv[4], wv[5], wv[6], wv[8] = 832, 480, 81, 25
-        wv[14] = "none"
-        wv[16] = "kitchen"
-    elif ntype == "PrismAcceleratedSampler" and isinstance(wv, list) and len(wv) >= 12:
-        wv[10] = 72.0
-        wv[11] = 96.0
-with open(dst_path, "w", encoding="utf-8") as f:
-    json.dump(data, f, ensure_ascii=False, indent=2)
-PYEOF
-      echo "[WORKFLOW] Synced ${base_wf} -> ${WF_DEST}/ (output -> video/Prism_${base_wf%.json})"
-    fi
-  done
-  shopt -u nullglob
+  mkdir -p "${AI_STUDIO}/assets"
   if [[ -f "${PRISM_EXAMPLES}/prism_official_case5.png" ]] && [[ ! -f "${AI_STUDIO}/assets/prism_official_case5.png" ]]; then
     cp -f "${PRISM_EXAMPLES}/prism_official_case5.png" "${AI_STUDIO}/assets/prism_official_case5.png"
     echo "[ASSET] Synced prism_official_case5.png -> ${AI_STUDIO}/assets/"
   fi
+fi
+
+# Sync curated Chinese Prism workflows from workspace bundle into Drive (preserve existing files)
+CN_PRISM_WFS="/content/ai-video-workflows/Prism"
+if [[ -d "$CN_PRISM_WFS" ]]; then
+  WF_DEST="${AI_STUDIO}/ComfyUI/user/default/workflows/Prism"
+  mkdir -p "$WF_DEST"
+  shopt -s nullglob
+  for wf in "${CN_PRISM_WFS}"/*.json; do
+    base_wf="$(basename "$wf")"
+    if [[ ! -f "${WF_DEST}/${base_wf}" ]]; then
+      cp -f "$wf" "${WF_DEST}/${base_wf}"
+      echo "[WORKFLOW] Synced Chinese Prism workflow ${base_wf} -> ${WF_DEST}/"
+    fi
+  done
+  shopt -u nullglob
 fi

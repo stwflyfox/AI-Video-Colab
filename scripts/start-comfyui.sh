@@ -131,6 +131,9 @@ if os.path.isdir(prism_dir):
             print(f"[WARN] Skipped FreeVideo budget tune for {wf_path}: {exc}", flush=True)
 PYEOF
 
+# Avoid CUDA graph capture rollback crash under cudaMallocAsync in Prism FreeVideo audio_graph
+export PRISM_AUDIO_GRAPH="${PRISM_AUDIO_GRAPH:-0}"
+
 nohup "$VENV_PY" main.py \
   --listen "$LISTEN_HOST" \
   --port "$PORT" \

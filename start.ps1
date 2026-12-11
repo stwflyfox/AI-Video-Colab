@@ -108,6 +108,12 @@ Write-Host "`n=== 启动 ComfyUI ($script:SessionName) ===" -ForegroundColor Cya
 Upload-WorkspaceConfigsAndScripts -Session $script:SessionName
 Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'bash /content/ai-video-scripts/restore-config.sh'" | Out-Null
 
+if (-not $needDeploy -and -not $SkipMiniMaxH3 -and -not $SkipModels -and $AcceptH3License) {
+    Write-Host "[MiniMaxH3] 校验/按需补齐 MiniMax H3 核心与 ControlNet/Turbo LoRA 权重（跳过 Drive 已有文件）..." -ForegroundColor Yellow
+    $optFlag = if ($IncludeOptionalModels) { "true" } else { "false" }
+    Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'H3_LICENSE_ACCEPTED=true INCLUDE_OPTIONAL=$optFlag bash /content/ai-video-scripts/download-h3-models.sh'" -Stream | Out-Null
+}
+
 if (-not $needDeploy -and $EnablePrism) {
     $prismNodeCheck = Invoke-WslBash "$script:ColabBin ssh -s $script:SessionName -- 'test -f /content/ComfyUI/custom_nodes/Comfyui-Prism-T8/__init__.py && echo PRISM_NODE_OK || echo PRISM_NODE_MISSING'"
     if ($prismNodeCheck.Output -notmatch 'PRISM_NODE_OK') {

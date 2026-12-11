@@ -48,8 +48,6 @@ h3 = cfg["h3_models"]
 repo_id = h3["repo_id"]
 
 api = HfApi()
-info = api.model_info(repo_id=repo_id, files_metadata=True)
-remote_sizes = {s.rfilename: s.size for s in info.siblings}
 
 def verify_safetensors(path, expected_size=None, min_bytes=0):
     if not os.path.isfile(path):
@@ -74,54 +72,63 @@ stage_dir = "/content/model-cache/hf_staging"
 os.makedirs(stage_dir, exist_ok=True)
 os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
 
-manifest_entries = []
-for key, item in h3["files"].items():
-    if not item.get("required", False) and not include_optional:
-        continue
-    rfilename = item["rfilename"]
-    subdir = item["target_subdir"]
-    expected_size = remote_sizes.get(rfilename)
-    min_bytes = item.get("min_bytes", 0)
-    dest_dir = os.path.join(models_root, subdir)
-    os.makedirs(dest_dir, exist_ok=True)
-    dest_path = os.path.join(dest_dir, os.path.basename(rfilename))
+def sync_repo_files(src_repo_id, files_map):
+    info = api.model_info(repo_id=src_repo_id, files_metadata=True)
+    remote_sizes = {s.rfilename: s.size for s in info.siblings}
+    entries = []
+    for key, item in files_map.items():
+        if not item.get("required", False) and not include_optional:
+            continue
+        rfilename = item["rfilename"]
+        subdir = item["target_subdir"]
+        expected_size = remote_sizes.get(rfilename)
+        min_bytes = item.get("min_bytes", 0)
+        dest_dir = os.path.join(models_root, subdir)
+        os.makedirs(dest_dir, exist_ok=True)
+        dest_path = os.path.join(dest_dir, os.path.basename(rfilename))
 
-    valid, reason = verify_safetensors(dest_path, expected_size=expected_size, min_bytes=min_bytes)
-    if valid:
-        print(f"[SKIP] Already valid on Drive: {dest_path} ({os.path.getsize(dest_path)} bytes)")
-        manifest_entries.append({"key": key, "rfilename": rfilename, "path": dest_path, "size": os.path.getsize(dest_path), "status": "VERIFIED_EXISTING"})
-        continue
+        valid, reason = verify_safetensors(dest_path, expected_size=expected_size, min_bytes=min_bytes)
+        if valid:
+            print(f"[SKIP] Already valid on Drive: {dest_path} ({os.path.getsize(dest_path)} bytes)", flush=True)
+            entries.append({"key": key, "repo_id": src_repo_id, "rfilename": rfilename, "path": dest_path, "size": os.path.getsize(dest_path), "status": "VERIFIED_EXISTING"})
+            continue
 
-    print(f"[DOWNLOAD] {rfilename} -> {dest_path} (reason: {reason})")
-    # Check local disk + Drive free space before downloading
-    drive_free = shutil.disk_usage(models_root).free
-    if expected_size and drive_free < expected_size + 2 * 1024**3:
-        raise RuntimeError(f"Insufficient Drive space: free={drive_free}, needed={expected_size}")
+        print(f"[DOWNLOAD] {src_repo_id}/{rfilename} -> {dest_path} (reason: {reason})", flush=True)
+        # Check local disk + Drive free space before downloading
+        drive_free = shutil.disk_usage(models_root).free
+        if expected_size and drive_free < expected_size + 2 * 1024**3:
+            raise RuntimeError(f"Insufficient Drive space: free={drive_free}, needed={expected_size}")
 
-    os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
-    tmp_path = hf_hub_download(
-        repo_id=repo_id,
-        filename=rfilename,
-        local_dir=stage_dir,
-    )
-    ok, chk_msg = verify_safetensors(tmp_path, expected_size=expected_size, min_bytes=min_bytes)
-    if not ok:
-        raise RuntimeError(f"Downloaded file failed verification ({rfilename}): {chk_msg}")
+        os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
+        tmp_path = hf_hub_download(
+            repo_id=src_repo_id,
+            filename=rfilename,
+            local_dir=stage_dir,
+        )
+        ok, chk_msg = verify_safetensors(tmp_path, expected_size=expected_size, min_bytes=min_bytes)
+        if not ok:
+            raise RuntimeError(f"Downloaded file failed verification ({rfilename}): {chk_msg}")
 
-    part_dest = dest_path + ".part"
-    shutil.copy2(tmp_path, part_dest)
-    os.replace(part_dest, dest_path)
-    # Remove staging copy on local SSD after verified copy to Drive
-    try:
-        os.remove(tmp_path)
-    except OSError:
-        pass
+        part_dest = dest_path + ".part"
+        shutil.copy2(tmp_path, part_dest)
+        os.replace(part_dest, dest_path)
+        # Remove staging copy on local SSD after verified copy to Drive
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
 
-    ok2, chk2 = verify_safetensors(dest_path, expected_size=expected_size, min_bytes=min_bytes)
-    if not ok2:
-        raise RuntimeError(f"Drive destination verification failed ({dest_path}): {chk2}")
+        ok2, chk2 = verify_safetensors(dest_path, expected_size=expected_size, min_bytes=min_bytes)
+        if not ok2:
+            raise RuntimeError(f"Drive destination verification failed ({dest_path}): {chk2}")
 
-    manifest_entries.append({"key": key, "rfilename": rfilename, "path": dest_path, "size": os.path.getsize(dest_path), "status": "VERIFIED_DOWNLOADED"})
+        entries.append({"key": key, "repo_id": src_repo_id, "rfilename": rfilename, "path": dest_path, "size": os.path.getsize(dest_path), "status": "VERIFIED_DOWNLOADED"})
+    return entries
+
+manifest_entries = sync_repo_files(repo_id, h3["files"])
+cn_prep = h3.get("controlnet_preprocessors")
+if cn_prep and cn_prep.get("files"):
+    manifest_entries.extend(sync_repo_files(cn_prep["repo_id"], cn_prep["files"]))
 
 manifest = {
     "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -133,3 +140,18 @@ with open(manifest_path, "w", encoding="utf-8") as f:
     json.dump(manifest, f, indent=2, ensure_ascii=False)
 print("[INFO] Wrote manifest:", manifest_path)
 PYEOF
+
+# Sync official ControlNet sample pose video if missing (non-fatal)
+DEMO_POSE_VIDEO="${AI_STUDIO}/assets/dancer_field_pose.mp4"
+if [[ ! -s "$DEMO_POSE_VIDEO" ]]; then
+  mkdir -p "${AI_STUDIO}/assets"
+  if curl -fsSL --connect-timeout 15 --max-time 120 \
+    "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/refs/heads/main/input/dancer_field_pose.mp4" \
+    -o "${DEMO_POSE_VIDEO}.part"; then
+    mv -f "${DEMO_POSE_VIDEO}.part" "$DEMO_POSE_VIDEO"
+    echo "[ASSET] Synced dancer_field_pose.mp4 -> ${DEMO_POSE_VIDEO}"
+  else
+    rm -f "${DEMO_POSE_VIDEO}.part"
+    echo "[WARN] Optional sample video dancer_field_pose.mp4 download skipped."
+  fi
+fi

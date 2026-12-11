@@ -136,9 +136,10 @@ function Get-ActiveProject {
 function Upload-WorkspaceConfigsAndScripts {
     param([string]$Session = $script:SessionName)
     $wslRoot = ConvertTo-WslPath $script:ProjectRoot
+    $wfArg = if (Test-Path (Join-Path $script:ProjectRoot "workflows\Prism")) { " workflows/Prism" } else { "" }
     $cmd = @"
-B64_ARCHIVE=`$(tar -C '$wslRoot' -czf - scripts/colab-common.sh scripts/init-drive-studio.sh scripts/install-comfyui.sh scripts/install-custom-nodes.sh scripts/download-h3-models.sh scripts/download-prism-models.sh scripts/restore-config.sh scripts/warm-model-cache.sh scripts/start-comfyui.sh scripts/verify-environment.py configs/versions.json configs/extra_model_paths.yaml configs/comfy.settings.json | base64 -w0)
-$script:ColabBin ssh -s $Session -- "mkdir -p /content/ai-video-scripts /content/ai-video-configs && echo '`$B64_ARCHIVE' | base64 -d | tar --warning=no-timestamp -C /tmp -xzf - && cp -f /tmp/scripts/* /content/ai-video-scripts/ && cp -f /tmp/configs/* /content/ai-video-configs/ && rm -rf /tmp/scripts /tmp/configs && sed -i 's/\r$//' /content/ai-video-scripts/*.sh /content/ai-video-scripts/*.py && chmod +x /content/ai-video-scripts/*.sh /content/ai-video-scripts/*.py"
+B64_ARCHIVE=`$(tar -C '$wslRoot' -czf - scripts/colab-common.sh scripts/init-drive-studio.sh scripts/install-comfyui.sh scripts/install-custom-nodes.sh scripts/download-h3-models.sh scripts/download-prism-models.sh scripts/restore-config.sh scripts/warm-model-cache.sh scripts/start-comfyui.sh scripts/verify-environment.py configs/versions.json configs/extra_model_paths.yaml configs/comfy.settings.json$wfArg | base64 -w0)
+$script:ColabBin ssh -s $Session -- "mkdir -p /content/ai-video-scripts /content/ai-video-configs /content/ai-video-workflows/Prism && echo '`$B64_ARCHIVE' | base64 -d | tar --warning=no-timestamp -C /tmp -xzf - && cp -f /tmp/scripts/* /content/ai-video-scripts/ && cp -f /tmp/configs/* /content/ai-video-configs/ && if [ -d /tmp/workflows/Prism ]; then cp -f /tmp/workflows/Prism/*.json /content/ai-video-workflows/Prism/ 2>/dev/null || true; fi && rm -rf /tmp/scripts /tmp/configs /tmp/workflows && sed -i 's/\r$//' /content/ai-video-scripts/*.sh /content/ai-video-scripts/*.py && chmod +x /content/ai-video-scripts/*.sh /content/ai-video-scripts/*.py"
 "@
     Invoke-WslBash $cmd | Out-Null
 }

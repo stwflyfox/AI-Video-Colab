@@ -67,65 +67,80 @@
         <!-- Row 1: 核心控制与参数区 -->
         <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
             <StackPanel Orientation="Vertical">
-                <!-- 第 1 排: 服务选择、端口、ComfyUI 子模型与显卡 -->
-                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,6">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
-                        <CheckBox x:Name="EnableTelaCheckBox" Content="Tela-H3-Studio" IsChecked="True" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"
-                                  Checked="OnServiceSelectionChanged" Unchecked="OnServiceSelectionChanged"/>
-                        <TextBox x:Name="TelaPortTextBox" Width="58" Height="28" VerticalContentAlignment="Center" Text="17860" TextChanged="OnPortTextChanged"/>
-                    </StackPanel>
+                <!-- 第 1 排: 服务选择、端口、ComfyUI 子模型、显卡与 Chrome账号(最右) -->
+                <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
 
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
-                        <CheckBox x:Name="EnableComfyCheckBox" Content="ComfyUI" IsChecked="True" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"
-                                  Checked="OnServiceSelectionChanged" Unchecked="OnServiceSelectionChanged"/>
-                        <TextBox x:Name="ComfyPortTextBox" Width="58" Height="28" VerticalContentAlignment="Center" Text="8188" TextChanged="OnPortTextChanged" Margin="0,0,8,0"/>
-                        <Border Background="#F9FAFB" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="6" Padding="8,3"
-                                ToolTip="勾选 ComfyUI 时，MiniMaxH3 与 Prism 至少需保留一个">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <CheckBox x:Name="EnableMiniMaxH3CheckBox" Content="MiniMaxH3" IsChecked="True" VerticalAlignment="Center" Margin="0,0,10,0"
-                                          Checked="OnComfyModelSelectionChanged" Unchecked="OnComfyModelSelectionChanged"/>
-                                <CheckBox x:Name="EnablePrismCheckBox" Content="Prism" IsChecked="True" VerticalAlignment="Center"
-                                          Checked="OnComfyModelSelectionChanged" Unchecked="OnComfyModelSelectionChanged"/>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
+                    <WrapPanel Grid.Column="0" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                            <CheckBox x:Name="EnableTelaCheckBox" Content="Tela-H3-Studio" IsChecked="True" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"
+                                      Checked="OnServiceSelectionChanged" Unchecked="OnServiceSelectionChanged"/>
+                            <TextBox x:Name="TelaPortTextBox" Width="58" Height="28" VerticalContentAlignment="Center" Text="17860" TextChanged="OnPortTextChanged"/>
+                        </StackPanel>
 
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
-                        <TextBlock Text="显卡:" VerticalAlignment="Center" FontSize="13" Foreground="#374151" Margin="0,0,6,0"/>
-                        <ComboBox x:Name="GpuComboBox" Width="112" Height="30" VerticalContentAlignment="Center"
-                                  DisplayMemberPath="DisplayName"
-                                  ToolTip="共用单实例时将按所选策略申请或复用同一张显卡"/>
-                    </StackPanel>
-                </WrapPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                            <CheckBox x:Name="EnableComfyCheckBox" Content="ComfyUI" IsChecked="True" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"
+                                      Checked="OnServiceSelectionChanged" Unchecked="OnServiceSelectionChanged"/>
+                            <TextBox x:Name="ComfyPortTextBox" Width="58" Height="28" VerticalContentAlignment="Center" Text="8188" TextChanged="OnPortTextChanged" Margin="0,0,8,0"/>
+                            <Border Background="#F9FAFB" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="6" Padding="8,3"
+                                    ToolTip="勾选 ComfyUI 时，MiniMaxH3 与 Prism 至少需保留一个">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <CheckBox x:Name="EnableMiniMaxH3CheckBox" Content="MiniMaxH3" IsChecked="True" VerticalAlignment="Center" Margin="0,0,10,0"
+                                              Checked="OnComfyModelSelectionChanged" Unchecked="OnComfyModelSelectionChanged"/>
+                                    <CheckBox x:Name="EnablePrismCheckBox" Content="Prism" IsChecked="True" VerticalAlignment="Center"
+                                              Checked="OnComfyModelSelectionChanged" Unchecked="OnComfyModelSelectionChanged"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
 
-                <!-- 第 2 排: Chrome账号与主操作按钮 -->
-                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,6">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                            <TextBlock Text="显卡:" VerticalAlignment="Center" FontSize="13" Foreground="#374151" Margin="0,0,6,0"/>
+                            <ComboBox x:Name="GpuComboBox" Width="112" Height="30" VerticalContentAlignment="Center"
+                                      DisplayMemberPath="DisplayName"
+                                      ToolTip="共用单实例时将按所选策略申请或复用同一张显卡"/>
+                        </StackPanel>
+                    </WrapPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,0,4">
                         <TextBlock Text="Chrome账号:" VerticalAlignment="Center" FontSize="12.5" Foreground="#4B5563" Margin="0,0,6,0"/>
                         <ComboBox x:Name="ChromeProfileComboBox" Width="185" Height="30" VerticalContentAlignment="Center"
                                   DisplayMemberPath="DisplayName" SelectionChanged="OnChromeProfileSelectionChanged"
                                   ToolTip="自动读取本机 Chrome 配置文件（默认或具体账号）"/>
                     </StackPanel>
+                </Grid>
 
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
+                <!-- 第 2 排: 主操作按钮(左) 与 状态/停机辅助按钮(右) -->
+                <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,12,4">
                         <Button x:Name="StartButton" Content="一键启动" Click="OnStartClick"
                                 Background="#2563EB" BorderBrush="#1D4ED8" Foreground="#FFFFFF" FontWeight="Bold" MinWidth="88" Height="32" Margin="0,0,8,0"/>
                         <Button x:Name="StopButton" Content="安全停止" Click="OnSafeStopClick"
                                 Background="#DC2626" BorderBrush="#B91C1C" Foreground="#FFFFFF" FontWeight="Bold" MinWidth="88" Height="32" Margin="0,0,8,0"/>
                         <Button x:Name="CancelButton" Content="取消操作" Click="OnCancelOperationClick" IsEnabled="False"
-                                MinWidth="84" Height="32"/>
+                                MinWidth="88" Height="32"/>
                     </StackPanel>
-                </WrapPanel>
 
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,0,4">
+                        <Button x:Name="RefreshStatusButton" Content="刷新状态" Click="OnRefreshStatusClick" MinWidth="88" Height="32" Margin="0,0,8,0"/>
+                        <Button x:Name="CheckInstancesButton" Content="检查实例" Click="OnCheckInstancesClick" MinWidth="88" Height="32" Margin="0,0,8,0"/>
+                        <Button x:Name="ForceStopButton" Content="强制停止" Click="OnForceStopClick" MinWidth="88" Height="32" Foreground="#B91C1C" BorderBrush="#FCA5A5"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 第 3 排: 运行选项 -->
                 <WrapPanel VerticalAlignment="Center">
                     <CheckBox x:Name="AutoOpenChromeCheckBox" Content="启动后自动打开 Chrome" IsChecked="True" VerticalAlignment="Center" Margin="0,2,16,2"/>
                     <CheckBox x:Name="SkipWarmCacheCheckBox" Content="跳过模型预热" VerticalAlignment="Center" Margin="0,2,16,2"/>
                     <CheckBox x:Name="SkipModelsCheckBox" Content="跳过模型下载" VerticalAlignment="Center" Margin="0,2,16,2"/>
-                    <CheckBox x:Name="LanShareCheckBox" Content="开启局域网共享(需管理员)" VerticalAlignment="Center" Margin="0,2,18,2"/>
-
-                    <Button x:Name="RefreshStatusButton" Content="刷新状态" Click="OnRefreshStatusClick" Padding="10,4" FontSize="12" Margin="0,0,6,0"/>
-                    <Button x:Name="CheckInstancesButton" Content="检查实例" Click="OnCheckInstancesClick" Padding="10,4" FontSize="12" Margin="0,0,6,0"/>
-                    <Button x:Name="ForceStopButton" Content="强制停止" Click="OnForceStopClick" Padding="10,4" FontSize="12" Foreground="#B91C1C" BorderBrush="#FCA5A5"/>
+                    <CheckBox x:Name="LanShareCheckBox" Content="开启局域网共享(需管理员)" VerticalAlignment="Center" Margin="0,2,0,2"/>
                 </WrapPanel>
             </StackPanel>
         </Border>
