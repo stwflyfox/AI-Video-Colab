@@ -60,6 +60,7 @@ public partial class MainWindow : Window
     private readonly bool _isUiInitialized;
 
     private Forms.NotifyIcon? _trayIcon;
+    private Drawing.Icon? _customTrayIcon;
 
     public MainWindow()
     {
@@ -125,14 +126,33 @@ public partial class MainWindow : Window
             Close();
         }));
 
+        _customTrayIcon = LoadAppTrayIcon();
         _trayIcon = new Forms.NotifyIcon
         {
-            Icon = Drawing.SystemIcons.Application,
+            Icon = _customTrayIcon ?? Drawing.SystemIcons.Application,
             Text = "AI Video Colab 启动器",
             ContextMenuStrip = menu,
             Visible = true
         };
         _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromTray);
+    }
+
+    private static Drawing.Icon? LoadAppTrayIcon()
+    {
+        try
+        {
+            var streamInfo = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/app.ico"));
+            if (streamInfo?.Stream is null)
+            {
+                return null;
+            }
+            using var stream = streamInfo.Stream;
+            return new Drawing.Icon(stream);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private const int SwRestore = 9;
@@ -2168,6 +2188,8 @@ public partial class MainWindow : Window
             _trayIcon.Dispose();
             _trayIcon = null;
         }
+        _customTrayIcon?.Dispose();
+        _customTrayIcon = null;
     }
 
     private void StartGpuUptimeClock(DateTimeOffset startUtc, string? endpoint = null)
