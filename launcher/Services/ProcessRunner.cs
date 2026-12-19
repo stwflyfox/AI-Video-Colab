@@ -144,7 +144,15 @@ public sealed class ProcessRunner
             var errTask = ReadStreamLinesAsync(proc.StandardError, isError: true, onLine, ct);
 
             await proc.WaitForExitAsync(ct);
-            await Task.WhenAll(outTask, errTask);
+            // Detached background children may briefly keep stdio pipes open;
+            // drain remaining buffered lines for up to 500ms after the script process itself has exited.
+            var allStreams = Task.WhenAll(outTask, errTask);
+            var completed = await Task.WhenAny(allStreams, Task.Delay(500, ct));
+            if (completed != allStreams)
+            {
+                try { proc.StandardOutput.Close(); } catch { }
+                try { proc.StandardError.Close(); } catch { }
+            }
             return proc.ExitCode;
         }
         finally

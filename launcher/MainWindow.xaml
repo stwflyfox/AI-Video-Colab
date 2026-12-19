@@ -91,7 +91,7 @@
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <CheckBox x:Name="EnableMiniMaxH3CheckBox" Content="MiniMaxH3" IsChecked="True" VerticalAlignment="Center" Margin="0,0,10,0"
                                               Checked="OnComfyModelSelectionChanged" Unchecked="OnComfyModelSelectionChanged"/>
-                                    <CheckBox x:Name="EnablePrismCheckBox" Content="Prism" IsChecked="True" VerticalAlignment="Center"
+                                    <CheckBox x:Name="EnablePrismCheckBox" Content="Prism" IsChecked="False" VerticalAlignment="Center"
                                               Checked="OnComfyModelSelectionChanged" Unchecked="OnComfyModelSelectionChanged"/>
                                 </StackPanel>
                             </Border>

@@ -195,7 +195,7 @@ Write-Host "[3/5] 同步 Tela 部署脚本并检查远端环境..." -ForegroundC
 Upload-TelaConfigsAndScripts -Session $targetSession
 
 $telaCfgPath = Join-Path $PSScriptRoot "configs\tela-versions.json"
-$expectedTelaTag = "v0.5.18"
+$expectedTelaTag = "v0.5.24"
 if (Test-Path $telaCfgPath) {
     try {
         $tCfg = Get-Content $telaCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json

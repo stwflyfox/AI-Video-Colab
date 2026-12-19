@@ -12,7 +12,7 @@ fi
 if [[ -z "${TELA_CUDA:-}" ]] && [[ -f "$TELA_CFG" ]]; then
   TELA_CUDA="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],"r",encoding="utf-8")); print(d.get("tela",{}).get("cuda_variant",""))' "$TELA_CFG" 2>/dev/null || true)"
 fi
-TELA_ENGINE_TAG="${TELA_ENGINE_TAG:-v0.5.18}"
+TELA_ENGINE_TAG="${TELA_ENGINE_TAG:-v0.5.24}"
 EXPECTED_VER="${TELA_ENGINE_TAG#v}"
 STUDIO_REPO="${STUDIO_REPO:-https://github.com/panxxpan/Tela-H3-Studio.git}"
 STUDIO_BRANCH="${STUDIO_BRANCH:-main}"
@@ -32,7 +32,7 @@ if [[ ! -d "${TELA_DIR}/.git" ]]; then
   git clone --branch "${STUDIO_BRANCH}" --depth 1 "${STUDIO_REPO}" "${TELA_DIR}"
 else
   echo "[INFO] Updating Tela-H3-Studio at ${TELA_DIR}..."
-  git -C "${TELA_DIR}" checkout -- studio/app.py 2>/dev/null || true
+  git -C "${TELA_DIR}" checkout -- studio/app.py studio/core/context.py studio/static/canvas/tela-canvas.js studio/static/canvas/tela-canvas.css 2>/dev/null || true
   git -C "${TELA_DIR}" fetch --depth 1 origin "${STUDIO_BRANCH}" || true
   git -C "${TELA_DIR}" checkout "${STUDIO_BRANCH}"
   git -C "${TELA_DIR}" pull --ff-only origin "${STUDIO_BRANCH}" || true
@@ -146,49 +146,51 @@ else
   "$VENV_PY" -m pip install --upgrade huggingface_hub hf_transfer
 fi
 
-# Persist outputs and configs to Google Drive AI-Studio/
+# Persist outputs (whole-dir symlink) and configs to Google Drive AI-Studio/
 if [[ -d "${AI_STUDIO}" ]]; then
+  TELA_OUTPUTS_DRIVE="${TELA_DRIVE}/outputs"
   mkdir -p \
     "${AI_STUDIO}/models/diffusion_models" \
     "${AI_STUDIO}/models/text_encoders" \
     "${AI_STUDIO}/models/vae" \
     "${AI_STUDIO}/models/loras" \
-    "${AI_STUDIO}/output/video" \
-    "${AI_STUDIO}/output/images" \
-    "${TELA_DRIVE}/outputs/swaps" \
-    "${TELA_DRIVE}/outputs/uploads" \
-    "${TELA_DRIVE}/outputs/cache" \
+    "${TELA_OUTPUTS_DRIVE}/videos" \
+    "${TELA_OUTPUTS_DRIVE}/images" \
+    "${TELA_OUTPUTS_DRIVE}/swaps" \
+    "${TELA_OUTPUTS_DRIVE}/upscales" \
+    "${TELA_OUTPUTS_DRIVE}/uploads" \
+    "${TELA_OUTPUTS_DRIVE}/cache" \
     "${TELA_DRIVE}/config" \
     "${TELA_DRIVE}/manifests"
 
-  # Replace old whole-dir symlink safely without touching Drive files
+  # Link entire outputs/ directory to Drive so realpath/resolve() passes StaticFiles and canvas export checks
   if [[ -L "${TELA_DIR}/outputs" ]]; then
-    rm -f "${TELA_DIR}/outputs"
-  fi
-  mkdir -p "${TELA_DIR}/outputs"
-
-  link_output_subdir() {
-    local sub="$1"
-    local target="$2"
-    local link_path="${TELA_DIR}/outputs/${sub}"
-    mkdir -p "$target"
-    if [[ -L "$link_path" ]]; then
-      if [[ "$(readlink "$link_path")" == "$target" ]]; then
-        return 0
-      fi
-      rm -f "$link_path"
-    elif [[ -d "$link_path" ]]; then
-      cp -an "${link_path}/." "${target}/" 2>/dev/null || true
-      rm -rf "$link_path"
+    if [[ "$(readlink "${TELA_DIR}/outputs")" != "${TELA_OUTPUTS_DRIVE}" ]]; then
+      rm -f "${TELA_DIR}/outputs"
+      ln -s "${TELA_OUTPUTS_DRIVE}" "${TELA_DIR}/outputs"
     fi
-    ln -s "$target" "$link_path"
-  }
-
-  link_output_subdir "videos" "${AI_STUDIO}/output/video"
-  link_output_subdir "images" "${AI_STUDIO}/output/images"
-  link_output_subdir "swaps" "${TELA_DRIVE}/outputs/swaps"
-  link_output_subdir "uploads" "${TELA_DRIVE}/outputs/uploads"
-  link_output_subdir "cache" "${TELA_DRIVE}/outputs/cache"
+  elif [[ -d "${TELA_DIR}/outputs" ]]; then
+    # Safely migrate any real local files/dirs (e.g. upscales/, latest_debug.log) without overwriting Drive or following old symlinks
+    shopt -s dotglob nullglob
+    for entry in "${TELA_DIR}/outputs"/*; do
+      base="$(basename "$entry")"
+      if [[ -L "$entry" ]]; then
+        rm -f "$entry"
+      elif [[ -d "$entry" ]]; then
+        mkdir -p "${TELA_OUTPUTS_DRIVE}/${base}"
+        cp -an "${entry}/." "${TELA_OUTPUTS_DRIVE}/${base}/" 2>/dev/null || true
+        rm -rf "$entry"
+      elif [[ -f "$entry" ]]; then
+        cp -an "$entry" "${TELA_OUTPUTS_DRIVE}/${base}" 2>/dev/null || true
+        rm -f "$entry"
+      fi
+    done
+    shopt -u dotglob nullglob
+    rmdir "${TELA_DIR}/outputs" 2>/dev/null || rm -rf "${TELA_DIR}/outputs"
+    ln -s "${TELA_OUTPUTS_DRIVE}" "${TELA_DIR}/outputs"
+  else
+    ln -s "${TELA_OUTPUTS_DRIVE}" "${TELA_DIR}/outputs"
+  fi
 
   # Persist studio_config/recipes/prompts/task_history directly in Drive (and recover any broken local symlink)
   "$VENV_PY" - "${TELA_DIR}" "${TELA_DRIVE}/config" << 'PYEOF'
@@ -201,11 +203,56 @@ tela_dir = Path(sys.argv[1])
 drive_cfg_dir = Path(sys.argv[2])
 drive_cfg_dir.mkdir(parents=True, exist_ok=True)
 
-# 1. Patch studio/app.py to honor TELA_CONFIG_DIR so atomic tmp.replace() writes directly inside Drive
+# 1. Patch studio/core/context.py (v0.5.5+) or legacy studio/app.py to honor TELA_CONFIG_DIR
+patched_cfg = False
+ctx_py = tela_dir / "studio" / "core" / "context.py"
+if ctx_py.is_file():
+    src = ctx_py.read_text(encoding="utf-8")
+    if "TELA_CONFIG_DIR" in src:
+        patched_cfg = True
+    else:
+        old_ctx = (
+            '        out_dir = r_dir / "outputs"\n'
+            '        return cls(\n'
+            '            STUDIO_DIR=s_dir,\n'
+            '            ROOT_DIR=r_dir,\n'
+            '            BIN_DIR=b_dir,\n'
+            '            TELA_EXE=resolve_tela_executable(root_dir=r_dir, bin_dir=b_dir),\n'
+            '            OUTPUT_DIR=out_dir,\n'
+            '            UPLOAD_DIR=out_dir / "uploads",\n'
+            '            CONFIG_FILE=r_dir / "studio_config.json",\n'
+            '            RECIPES_FILE=r_dir / "studio_recipes.json",\n'
+            '            PROMPTS_FILE=r_dir / "studio_prompts.json",\n'
+            '            TASK_HISTORY_FILE=r_dir / "studio_task_history.json",'
+        )
+        new_ctx = (
+            '        out_dir = r_dir / "outputs"\n'
+            '        _cfg_env = os.environ.get("TELA_CONFIG_DIR", "").strip()\n'
+            '        cfg_root = Path(_cfg_env) if _cfg_env else r_dir\n'
+            '        cfg_root.mkdir(parents=True, exist_ok=True)\n'
+            '        return cls(\n'
+            '            STUDIO_DIR=s_dir,\n'
+            '            ROOT_DIR=r_dir,\n'
+            '            BIN_DIR=b_dir,\n'
+            '            TELA_EXE=resolve_tela_executable(root_dir=r_dir, bin_dir=b_dir),\n'
+            '            OUTPUT_DIR=out_dir,\n'
+            '            UPLOAD_DIR=out_dir / "uploads",\n'
+            '            CONFIG_FILE=cfg_root / "studio_config.json",\n'
+            '            RECIPES_FILE=cfg_root / "studio_recipes.json",\n'
+            '            PROMPTS_FILE=cfg_root / "studio_prompts.json",\n'
+            '            TASK_HISTORY_FILE=cfg_root / "studio_task_history.json",'
+        )
+        if old_ctx in src:
+            ctx_py.write_text(src.replace(old_ctx, new_ctx, 1), encoding="utf-8")
+            patched_cfg = True
+            print("[INFO] Patched studio/core/context.py to honor TELA_CONFIG_DIR for Drive persistence.", flush=True)
+
 app_py = tela_dir / "studio" / "app.py"
-if app_py.is_file():
+if not patched_cfg and app_py.is_file():
     src = app_py.read_text(encoding="utf-8")
-    if "TELA_CONFIG_DIR" not in src:
+    if "TELA_CONFIG_DIR" in src:
+        patched_cfg = True
+    else:
         old = (
             'CONFIG_FILE = ROOT_DIR / "studio_config.json"\n'
             'RECIPES_FILE = ROOT_DIR / "studio_recipes.json"\n'
@@ -222,9 +269,11 @@ if app_py.is_file():
         )
         if old in src:
             app_py.write_text(src.replace(old, new, 1), encoding="utf-8")
+            patched_cfg = True
             print("[INFO] Patched studio/app.py to honor TELA_CONFIG_DIR for Drive persistence.", flush=True)
-        else:
-            print("[WARN] Could not locate CONFIG_FILE block in studio/app.py; using symlink + stop-sync fallback.", flush=True)
+
+if not patched_cfg:
+    print("[WARN] Could not locate CONFIG_FILE block in studio/core/context.py or studio/app.py; using symlink + stop-sync fallback.", flush=True)
 
 # 2. Recover any non-symlink local config file into Drive, initialize missing Drive configs, and restore symlinks
 defaults = {
@@ -279,6 +328,11 @@ for cfg_name, default_val in defaults.items():
         local_cfg.symlink_to(drive_cfg)
 PYEOF
   echo "[INFO] Linked Tela-H3-Studio outputs and configs to ${TELA_DRIVE}"
+fi
+
+# Apply Drive-cached Infinite Canvas patch (e.g. v1.0.4) without re-downloading on future runs
+if [[ -f /content/tela-scripts/apply-tela-canvas-patch.sh ]]; then
+  TELA_DIR="${TELA_DIR}" AI_STUDIO="${AI_STUDIO}" TELA_CFG="${TELA_CFG}" bash /content/tela-scripts/apply-tela-canvas-patch.sh
 fi
 
 echo "[INFO] Running tela doctor..."

@@ -960,14 +960,52 @@ public partial class MainWindow : Window
             if (proc != null)
             {
                 await proc.WaitForExitAsync();
-                AppendLog(proc.ExitCode == 0 ? $"局域网共享配置完成 ({portsArg})。" : $"lan-share.ps1 返回码 {proc.ExitCode}。",
-                    proc.ExitCode == 0 ? LogLevel.Success : LogLevel.Warning);
+                if (proc.ExitCode == 0)
+                {
+                    AppendLog($"局域网共享配置完成 ({portsArg})。", LogLevel.Success);
+                    var lanIp = TryGetLanIPv4Address();
+                    if (!string.IsNullOrWhiteSpace(lanIp))
+                    {
+                        var urls = string.Join(" | ", ports.Distinct().Select(p => $"http://{lanIp}:{p}"));
+                        AppendLog($"局域网访问地址（同网段 Private 专用网络）: {urls}", LogLevel.Success);
+                    }
+                }
+                else
+                {
+                    AppendLog($"lan-share.ps1 返回码 {proc.ExitCode}。", LogLevel.Warning);
+                }
             }
         }
         catch (Exception ex)
         {
             AppendLog($"已跳过局域网共享提权: {ex.Message}", LogLevel.Warning);
         }
+    }
+
+    private static string? TryGetLanIPv4Address()
+    {
+        try
+        {
+            foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType is System.Net.NetworkInformation.NetworkInterfaceType.Loopback
+                    or System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) continue;
+                var props = ni.GetIPProperties();
+                if (props.GatewayAddresses.Count == 0) continue;
+                foreach (var ua in props.UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                    var ip = ua.Address.ToString();
+                    if (!ip.StartsWith("127.", StringComparison.Ordinal) && !ip.StartsWith("169.254.", StringComparison.Ordinal))
+                    {
+                        return ip;
+                    }
+                }
+            }
+        }
+        catch { }
+        return null;
     }
 
     private async void OnSafeStopClick(object sender, RoutedEventArgs e)
