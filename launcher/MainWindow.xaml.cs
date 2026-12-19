@@ -118,13 +118,9 @@ public partial class MainWindow : Window
     {
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("显示主窗口", null, (_, _) => Dispatcher.Invoke(RestoreFromTray));
+        menu.Items.Add("断开远程连接(保留显卡)", null, (_, _) => Dispatcher.Invoke(async () => await DisconnectSshKeepGpuAsync()));
+        menu.Items.Add("关闭远程连接并退出(保留显卡)", null, (_, _) => Dispatcher.Invoke(async () => await DisconnectSshAndExitAsync()));
         menu.Items.Add("安全停止并退出", null, (_, _) => Dispatcher.Invoke(async () => await SafeStopAndExitAsync()));
-        menu.Items.Add("仅退出界面(保留云端运行)", null, (_, _) => Dispatcher.Invoke(() =>
-        {
-            _isExitingConfirmed = true;
-            _tunnel.StopLocalProcessOnly();
-            Close();
-        }));
 
         _customTrayIcon = LoadAppTrayIcon();
         _trayIcon = new Forms.NotifyIcon
@@ -1011,6 +1007,44 @@ public partial class MainWindow : Window
     private async void OnSafeStopClick(object sender, RoutedEventArgs e)
     {
         await RunStopWorkflowAsync(force: false);
+    }
+
+    private async void OnDisconnectSshClick(object sender, RoutedEventArgs e)
+    {
+        await DisconnectSshKeepGpuAsync();
+    }
+
+    private async Task DisconnectSshKeepGpuAsync()
+    {
+        if (_isWorkflowRunning)
+        {
+            AppendLog("[断开远程连接] 当前有启停任务正在执行，请先等待完成或点击【取消操作】。", LogLevel.Warning);
+            return;
+        }
+
+        DisconnectSshButton.IsEnabled = false;
+        try
+        {
+            StopAutoRefreshTimer();
+            _statusCts?.Cancel();
+            AppendLog("[断开远程连接] 正在关闭本机 WSL 中的全部 Colab 远程 SSH 隧道（不释放云端显卡）...", LogLevel.Info);
+            var cleaned = await _tunnel.StopAllTunnelsAndCleanWslAsync();
+            FreeVramButton.IsEnabled = false;
+            SetBadge("已断开远程连接", "#FEF3C7", "#92400E");
+            SetStage(0, "已断开本机远程连接（云端显卡保留运行，可在另一台电脑接管）");
+            AppendLog(cleaned > 0
+                ? $"[断开远程连接] 已关闭本机 {cleaned} 条远程连接相关进程，云端显卡继续保留运行。等待 3–5 秒即可在另一台电脑接管。"
+                : "[断开远程连接] 本机 WSL 当前无活跃的远程连接进程（已清理残留 socket），云端显卡未受影响。",
+                LogLevel.Success);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[断开远程连接] 操作异常: {ex.Message}", LogLevel.Error);
+        }
+        finally
+        {
+            DisconnectSshButton.IsEnabled = !_isWorkflowRunning;
+        }
     }
 
     private async void OnForceStopClick(object sender, RoutedEventArgs e)
@@ -1937,6 +1971,7 @@ public partial class MainWindow : Window
         GpuComboBox.IsEnabled = !running;
         UpdateStartButtonEnabled();
         StopButton.IsEnabled = !running;
+        DisconnectSshButton.IsEnabled = !running;
         ForceStopButton.IsEnabled = !running;
         RefreshStatusButton.IsEnabled = !running;
         CheckInstancesButton.IsEnabled = !running;
@@ -2191,25 +2226,141 @@ public partial class MainWindow : Window
         Close();
     }
 
+    private async Task DisconnectSshAndExitAsync()
+    {
+        RestoreFromTray();
+        if (_isWorkflowRunning)
+        {
+            _opCts?.Cancel();
+            _runner.KillActiveProcess();
+            await Task.Delay(300);
+        }
+        _isExitingConfirmed = true;
+        StopAutoRefreshTimer();
+        _statusCts?.Cancel();
+        AppendLog("[退出] 正在关闭本机远程连接（保留云端显卡）并退出...", LogLevel.Info);
+        await _tunnel.StopAllTunnelsAndCleanWslAsync();
+        Close();
+    }
+
+    private enum ExitActionChoice { Cancel, MinimizeToTray, DisconnectSshAndExit, SafeStopAndExit }
+
+    private ExitActionChoice ShowExitActionDialog()
+    {
+        var result = ExitActionChoice.Cancel;
+        var dlg = new Window
+        {
+            Title = "退出启动器",
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            ShowInTaskbar = false,
+            Topmost = true,
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 255, 255)),
+            FontFamily = FontFamily
+        };
+
+        var root = new StackPanel
+        {
+            Margin = new Thickness(20, 18, 20, 18),
+            MaxWidth = 540
+        };
+
+        root.Children.Add(new TextBlock
+        {
+            Text =
+                "当前仍有本地远程连接或云端任务在运行，请选择退出方式：\n\n" +
+                "• 【安全停止并退出】：释放云端计费 GPU 并关闭远程连接后退出\n" +
+                "• 【关闭远程连接并退出(保留显卡)】：仅关闭本机 WSL 远程连接，保留云端显卡（方便换另一台电脑接管）\n" +
+                "• 【最小化到托盘】：保持后台与当前连接继续运行",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 13,
+            Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(17, 24, 39)),
+            Margin = new Thickness(0, 0, 0, 16)
+        });
+
+        var btnPanel = new WrapPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Right
+        };
+
+        var safeStopBtn = new System.Windows.Controls.Button
+        {
+            Content = "安全停止并退出",
+            MinWidth = 112,
+            Height = 34,
+            Margin = new Thickness(0, 0, 8, 4),
+            FontWeight = FontWeights.Bold,
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(220, 38, 38)),
+            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(185, 28, 28)),
+            Foreground = System.Windows.Media.Brushes.White
+        };
+        safeStopBtn.Click += (_, _) => { result = ExitActionChoice.SafeStopAndExit; dlg.Close(); };
+
+        var disconnectExitBtn = new System.Windows.Controls.Button
+        {
+            Content = "关闭远程连接并退出(保留显卡)",
+            MinWidth = 186,
+            Height = 34,
+            Margin = new Thickness(0, 0, 8, 4),
+            FontWeight = FontWeights.Bold,
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 251, 235)),
+            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 158, 11)),
+            Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(146, 64, 14))
+        };
+        disconnectExitBtn.Click += (_, _) => { result = ExitActionChoice.DisconnectSshAndExit; dlg.Close(); };
+
+        var trayBtn = new System.Windows.Controls.Button
+        {
+            Content = "最小化到托盘",
+            MinWidth = 104,
+            Height = 34,
+            Margin = new Thickness(0, 0, 8, 4),
+            FontWeight = FontWeights.SemiBold,
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(37, 99, 235)),
+            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(29, 78, 216)),
+            Foreground = System.Windows.Media.Brushes.White
+        };
+        trayBtn.Click += (_, _) => { result = ExitActionChoice.MinimizeToTray; dlg.Close(); };
+
+        var cancelBtn = new System.Windows.Controls.Button
+        {
+            Content = "取消",
+            MinWidth = 72,
+            Height = 34,
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+        cancelBtn.Click += (_, _) => { result = ExitActionChoice.Cancel; dlg.Close(); };
+
+        btnPanel.Children.Add(safeStopBtn);
+        btnPanel.Children.Add(disconnectExitBtn);
+        btnPanel.Children.Add(trayBtn);
+        btnPanel.Children.Add(cancelBtn);
+        root.Children.Add(btnPanel);
+
+        dlg.Content = root;
+        dlg.ShowDialog();
+        return result;
+    }
+
     private async void OnMainWindowClosing(object? sender, CancelEventArgs e)
     {
         if (!_isExitingConfirmed && (_tunnel.IsTunnelRunning || _isWorkflowRunning))
         {
             e.Cancel = true;
-            var res = System.Windows.MessageBox.Show(
-                "当前仍有本地隧道或云端启动任务在运行，直接退出不会释放云端计费 GPU！\n\n" +
-                "• 点【是】：先安全停止云端 Colab 实例并关闭隧道后退出\n" +
-                "• 点【否】：最小化到系统托盘保持后台运行\n" +
-                "• 点【取消】：返回控制界面",
-                "防止云端持续计费提醒",
-                MessageBoxButton.YesNoCancel,
-                MessageBoxImage.Question);
+            var choice = ShowExitActionDialog();
 
-            if (res == MessageBoxResult.Yes)
+            if (choice == ExitActionChoice.SafeStopAndExit)
             {
                 await SafeStopAndExitAsync();
             }
-            else if (res == MessageBoxResult.No)
+            else if (choice == ExitActionChoice.DisconnectSshAndExit)
+            {
+                await DisconnectSshAndExitAsync();
+            }
+            else if (choice == ExitActionChoice.MinimizeToTray)
             {
                 Hide();
                 _trayIcon?.ShowBalloonTip(2500, "AI Video Colab 启动器", "程序已最小化到托盘继续运行，双击图标可还原。", Forms.ToolTipIcon.Info);

@@ -7,9 +7,11 @@ set -euo pipefail
 
 AI_STUDIO="${AI_STUDIO:-/content/drive/MyDrive/AI-Studio}"
 DRIVE_MODELS="${AI_STUDIO}/models"
+SYNC_MODE="${SYNC_MODE:-manual}"
+MIN_FILE_AGE_SEC="${MIN_FILE_AGE_SEC:-0}"
 
 if [[ ! -d "$DRIVE_MODELS" ]]; then
-  echo "[SYNC->DRIVE] Drive models directory not mounted at $DRIVE_MODELS; skip."
+  [[ "$SYNC_MODE" != "background" ]] && echo "[SYNC->DRIVE] Drive models directory not mounted at $DRIVE_MODELS; skip."
   exit 0
 fi
 
@@ -19,20 +21,47 @@ if [[ ! -x "$VENV_PY" ]]; then
   VENV_PY="python3"
 fi
 
-"$VENV_PY" - "$DRIVE_MODELS" "$TELA_DIR" "${AI_STUDIO}/Tela-Studio/config" << 'PYEOF'
+"$VENV_PY" - "$DRIVE_MODELS" "$TELA_DIR" "${AI_STUDIO}/Tela-Studio/config" "$SYNC_MODE" "$MIN_FILE_AGE_SEC" "${CACHE_ROOT:-/content/model-cache/models}" "${TELA_VIEW_ROOT:-/content/tela-model-cache}" << 'PYEOF'
+import fcntl
 import json
 import os
 import shutil
 import struct
 import sys
+import time
 from pathlib import Path
 
 drive_models = sys.argv[1]
 tela_dir = Path(sys.argv[2])
 drive_cfg_dir = Path(sys.argv[3])
-cache_roots = ["/content/model-cache/models", "/content/tela-model-cache"]
-subdirs = ("diffusion_models", "text_encoders", "vae", "loras")
-min_bytes = 1024 * 1024  # Ignore < 1MB non-model artifacts
+sync_mode = (sys.argv[4] or "manual").strip().lower()
+min_age_sec = max(0, int(sys.argv[5] or "0"))
+is_bg = (sync_mode == "background")
+
+# Exclusive lock prevents concurrent background ticks and ensures shutdown waits for any active copy
+lock_fh = open("/tmp/tela-sync-drive.lock", "w", encoding="utf-8")
+try:
+    flags = fcntl.LOCK_EX | (fcntl.LOCK_NB if is_bg else 0)
+    fcntl.flock(lock_fh.fileno(), flags)
+except BlockingIOError:
+    sys.exit(0)
+
+cache_roots = [sys.argv[6], sys.argv[7]]
+subdirs = (
+    "diffusion_models",
+    "text_encoders",
+    "vae",
+    "vae_approx",
+    "loras",
+    "latent_upscale_models",
+    "upscale_models",
+    "model_patches",
+    "controlnet",
+    "refmods",
+)
+skip_suffixes = (".part", ".tmp", ".lock", ".aria2", ".download", ".crdownload")
+valid_exts = (".safetensors", ".pt", ".pth", ".bin", ".gguf", ".ckpt", ".refmod")
+min_bytes = 1024 * 1024  # Ignore < 1MB non-model artifacts (except refmods)
 
 # 0. Safeguard: persist any Tela JSON config files back to Drive if local symlink was broken
 drive_cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -68,7 +97,7 @@ for cfg_name in ("studio_config.json", "studio_recipes.json", "studio_prompts.js
             print(f"[SYNC->DRIVE] 已回写保存 Tela 配置: {cfg_name}", flush=True)
         except Exception as e:
             print(f"[SYNC->DRIVE WARN] Failed syncing config {cfg_name}: {e}", flush=True)
-if cfg_synced == 0:
+if cfg_synced == 0 and not is_bg:
     print("[SYNC->DRIVE] Tela 配置文件已通过 Drive 持久化，无需额外回写。", flush=True)
 
 def verify_safetensors(path):
@@ -96,13 +125,17 @@ for root in cache_roots:
         dst_dir = os.path.join(drive_models, sub)
         os.makedirs(dst_dir, exist_ok=True)
         for fname in sorted(os.listdir(src_dir)):
-            if fname.endswith((".part", ".tmp", ".lock")):
+            low = fname.lower()
+            if fname.startswith(".") or low.endswith(skip_suffixes) or not low.endswith(valid_exts):
                 continue
             src = os.path.join(src_dir, fname)
             if os.path.islink(src) or not os.path.isfile(src):
                 continue
+            if min_age_sec > 0 and (time.time() - os.path.getmtime(src)) < min_age_sec:
+                continue
             sz = os.path.getsize(src)
-            if sz < min_bytes:
+            req_min = 1024 if sub == "refmods" else min_bytes
+            if sz < req_min:
                 continue
             dst = os.path.join(dst_dir, fname)
             if os.path.exists(dst):
@@ -131,7 +164,8 @@ for root in cache_roots:
                     pass
 
 if synced_count == 0:
-    print("[SYNC->DRIVE] 本地高速缓存中无新增未入库模型。", flush=True)
+    if not is_bg:
+        print("[SYNC->DRIVE] 本地高速缓存中无新增未入库模型。", flush=True)
 else:
     print(f"[SYNC->DRIVE] 共安全回写 {synced_count} 个新模型到 Google Drive。", flush=True)
 PYEOF

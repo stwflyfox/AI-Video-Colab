@@ -130,6 +130,9 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,0,4">
+                        <Button x:Name="DisconnectSshButton" Content="断开远程连接" Click="OnDisconnectSshClick" MinWidth="96" Height="32" Margin="0,0,8,0"
+                                Background="#FFFBEB" BorderBrush="#FCD34D" Foreground="#92400E" FontWeight="SemiBold"
+                                ToolTip="仅关闭本机 WSL 中的远程 SSH 隧道连接，不释放云端显卡（适合换另一台电脑接管同一张显卡）"/>
                         <Button x:Name="RefreshStatusButton" Content="刷新状态" Click="OnRefreshStatusClick" MinWidth="88" Height="32" Margin="0,0,8,0"/>
                         <Button x:Name="CheckInstancesButton" Content="检查实例" Click="OnCheckInstancesClick" MinWidth="88" Height="32" Margin="0,0,8,0"/>
                         <Button x:Name="ForceStopButton" Content="强制停止" Click="OnForceStopClick" MinWidth="88" Height="32" Foreground="#B91C1C" BorderBrush="#FCA5A5"/>

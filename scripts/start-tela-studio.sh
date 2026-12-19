@@ -234,6 +234,21 @@ echo "[INFO] Started Tela-H3-Studio PID=$NEW_PID on http://127.0.0.1:${PORT} (mo
 for i in $(seq 1 40); do
   if curl -fsS "http://127.0.0.1:${PORT}/" >/dev/null 2>&1; then
     echo "[INFO] Tela-H3-Studio Web UI is ready!"
+    # Start lightweight background watcher to auto-persist newly downloaded models to Google Drive
+    SYNC_PID_FILE="/content/logs/tela-model-sync.pid"
+    SYNC_LOG_FILE="/content/logs/tela-model-sync.log"
+    MODEL_SYNC_INTERVAL="${MODEL_SYNC_INTERVAL:-120}"
+    if [[ -f "$SYNC_PID_FILE" ]]; then
+      OLD_SYNC_PID="$(cat "$SYNC_PID_FILE" || true)"
+      if [[ -n "$OLD_SYNC_PID" ]] && kill -0 "$OLD_SYNC_PID" 2>/dev/null; then
+        kill "$OLD_SYNC_PID" 2>/dev/null || true
+      fi
+    fi
+    if [[ -f /content/tela-scripts/sync-tela-cache-to-drive.sh ]]; then
+      nohup bash -c "while true; do sleep ${MODEL_SYNC_INTERVAL}; SYNC_MODE=background MIN_FILE_AGE_SEC=15 AI_STUDIO=\"${AI_STUDIO}\" TELA_DIR=\"${TELA_DIR}\" bash /content/tela-scripts/sync-tela-cache-to-drive.sh || true; done" >> "$SYNC_LOG_FILE" 2>&1 &
+      echo "$!" > "$SYNC_PID_FILE"
+      echo "[INFO] Started background model-to-Drive auto-sync watcher (interval=${MODEL_SYNC_INTERVAL}s, log=${SYNC_LOG_FILE})."
+    fi
     exit 0
   fi
   if ! kill -0 "$NEW_PID" 2>/dev/null; then

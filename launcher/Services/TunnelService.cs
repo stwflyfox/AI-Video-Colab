@@ -85,6 +85,11 @@ public sealed class TunnelService : IDisposable
         {
             return "云端会话权限或凭证已失效（HTTP 401/403）";
         }
+        if (line.Contains("HTTP 429", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("Already-active SSH session", StringComparison.OrdinalIgnoreCase))
+        {
+            return "云端 SSH 通道正被另一条会话占用（HTTP 429），请在原电脑点击【断开远程连接】后重试";
+        }
         return null;
     }
 
@@ -413,6 +418,61 @@ public sealed class TunnelService : IDisposable
     {
         await Task.Run(StopLocalProcessOnly);
         await CleanupWslTunnelProcessesAsync(sessionName);
+    }
+
+    /// <summary>
+    /// Disconnects all local WSL SSH tunnel processes for Colab without stopping/releasing any cloud GPU instance.
+    /// Safe to run before switching to another computer that will reuse the same Colab session.
+    /// </summary>
+    public async Task<int> StopAllTunnelsAndCleanWslAsync()
+    {
+        await Task.Run(StopLocalProcessOnly);
+
+        const string cleanupScript =
+            "BEFORE=$(ps -ef | grep -E '[c]olab ssh|[s]sh -N -L|root@colab' | wc -l || echo 0)\n" +
+            "pkill -f '[c]olab ssh --proxy-mode' 2>/dev/null || true\n" +
+            "pkill -f '[s]sh -N -L' 2>/dev/null || true\n" +
+            "pkill -f '[c]olab ssh -s' 2>/dev/null || true\n" +
+            "rm -f /tmp/ai_video_mux_*.sock 2>/dev/null || true\n" +
+            "sleep 0.5\n" +
+            "echo \"CLEANED=$BEFORE\"\n";
+
+        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(cleanupScript));
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "wsl.exe",
+                Arguments = $"-d Ubuntu-24.04 -- bash -lc \"echo {b64} | base64 -d | bash\"",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+                CreateNoWindow = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc == null) return 0;
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var stdout = await proc.StandardOutput.ReadToEndAsync(cts.Token);
+            await proc.WaitForExitAsync(cts.Token);
+
+            foreach (var line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = line.Trim();
+                if (trimmed.StartsWith("CLEANED=", StringComparison.Ordinal)
+                    && int.TryParse(trimmed["CLEANED=".Length..], out var count))
+                {
+                    return count;
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup when WSL is stopped or unavailable
+        }
+        return 0;
     }
 
     private static async Task CleanupWslTunnelProcessesAsync(string sessionName)

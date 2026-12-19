@@ -125,7 +125,21 @@ def verify_safetensors(path, expected_size):
     except Exception:
         return False
 
-for sub in ("diffusion_models", "text_encoders", "vae", "loras", "refmods"):
+all_model_subdirs = (
+    "diffusion_models",
+    "text_encoders",
+    "vae",
+    "vae_approx",
+    "loras",
+    "latent_upscale_models",
+    "upscale_models",
+    "model_patches",
+    "controlnet",
+    "refmods",
+)
+valid_model_exts = (".safetensors", ".pt", ".pth", ".bin", ".gguf", ".ckpt", ".refmod")
+
+for sub in all_model_subdirs:
     os.makedirs(os.path.join(cache_root, sub), exist_ok=True)
     os.makedirs(os.path.join(tela_view_root, sub), exist_ok=True)
 
@@ -261,7 +275,7 @@ def should_expose_in_tela_view(sub, fname):
 
 # Build GPU-tier-filtered symlink view in TELA_VIEW_ROOT (/content/tela-model-cache)
 # pointing to local SSD copies in CACHE_ROOT when valid, else Drive directly.
-for sub in ("diffusion_models", "text_encoders", "vae", "loras", "refmods"):
+for sub in all_model_subdirs:
     sdir = os.path.join(drive_models, sub)
     cdir = os.path.join(cache_root, sub)
     vdir = os.path.join(tela_view_root, sub)
@@ -270,7 +284,8 @@ for sub in ("diffusion_models", "text_encoders", "vae", "loras", "refmods"):
     desired_links = {}
     if os.path.isdir(sdir):
         for fname in sorted(os.listdir(sdir)):
-            if not fname.endswith(".safetensors"):
+            low = fname.lower()
+            if fname.startswith(".") or low.endswith((".part", ".tmp", ".lock")) or not low.endswith(valid_model_exts):
                 continue
             drive_src = os.path.join(sdir, fname)
             if not os.path.isfile(drive_src):
