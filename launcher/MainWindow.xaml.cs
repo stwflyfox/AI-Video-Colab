@@ -1871,6 +1871,11 @@ public partial class MainWindow : Window
                 SetStage(2, "正在轮询申请 Colab GPU 实例...");
                 SetBadge("抢卡中", "#DBEAFE", "#1E40AF");
             }
+            else if (line.Contains("[冷却中]", StringComparison.Ordinal))
+            {
+                SetStage(2, line.Trim());
+                SetBadge("冷却中", "#FEF3C7", "#92400E");
+            }
             else if (line.Contains("复用已有", StringComparison.Ordinal) || line.Contains("成功申请", StringComparison.Ordinal))
             {
                 SetStage(2, "GPU 实例已就绪。");
@@ -1880,7 +1885,8 @@ public partial class MainWindow : Window
                 }
             }
             else if (line.Contains("同步部署脚本", StringComparison.Ordinal) || line.Contains("同步 Tela 部署脚本", StringComparison.Ordinal) ||
-                     line.Contains("安装 ComfyUI", StringComparison.Ordinal) || line.Contains("安装/更新 tela", StringComparison.Ordinal))
+                     line.Contains("安装 ComfyUI", StringComparison.Ordinal) || line.Contains("安装/更新 tela", StringComparison.Ordinal) ||
+                     line.Contains("安装/更新 Tela-H3-Studio", StringComparison.Ordinal))
             {
                 DriveAuthBanner.Visibility = Visibility.Collapsed;
                 SetStage(4, "正在同步脚本并检查/安装运行环境...");

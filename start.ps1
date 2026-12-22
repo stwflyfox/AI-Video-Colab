@@ -3,6 +3,8 @@
     [int]$Port = 8188,
     [ValidateSet("Auto", "HighTier", "G4", "A100-HighMem", "A100-Std")][string]$Gpu = "Auto",
     [int]$RetryIntervalSeconds = 10,
+    [int]$WaveAttempts = 15,
+    [int]$CooldownMinutes = 12,
     [bool]$ConfirmBilling = $true,
     [bool]$AcceptH3License = $true,
     [switch]$IncludeOptionalModels,
@@ -95,6 +97,8 @@ if ($needDeploy) {
         -Gpu $Gpu `
         -ReuseSession $ReuseSession `
         -RetryIntervalSeconds $RetryIntervalSeconds `
+        -WaveAttempts $WaveAttempts `
+        -CooldownMinutes $CooldownMinutes `
         -AcceptH3License:$AcceptH3License `
         -IncludeOptionalModels:$IncludeOptionalModels `
         -SkipModels:$SkipModels `

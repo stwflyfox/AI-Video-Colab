@@ -2,6 +2,8 @@
     [bool]$ConfirmBilling = $true,
     [ValidateSet("Auto", "HighTier", "G4", "A100-HighMem", "A100-Std")][string]$Gpu = "Auto",
     [int]$RetryIntervalSeconds = 10,
+    [int]$WaveAttempts = 15,
+    [int]$CooldownMinutes = 12,
     [bool]$AcceptH3License = $true,
     [switch]$IncludeOptionalModels,
     [switch]$SkipModels,
@@ -74,6 +76,8 @@ if ($reusable) {
     $allowedPattern = '\b(' + (($allowedNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b'
 
     $attempt = 0
+    $waveIndex = 1
+    $waveAttempt = 0
     $allocated = $false
     while (-not $allocated) {
         foreach ($cand in $candidates) {
@@ -90,8 +94,10 @@ if ($reusable) {
             }
 
             $attempt++
+            $waveAttempt++
             $ts = Get-Date -Format "HH:mm:ss"
-            Write-Host "[1/7] [$ts] 第 $attempt 次尝试申请 $($cand.Label) ($($cand.Session))..." -ForegroundColor Yellow
+            $waveTag = if ($WaveAttempts -gt 0) { " | 第 $waveIndex 波 $waveAttempt/$WaveAttempts" } else { "" }
+            Write-Host "[1/7] [$ts] 第 $attempt 次尝试申请 $($cand.Label) ($($cand.Session))$waveTag..." -ForegroundColor Yellow
             $tryRes = Invoke-WslBash "$script:ColabBin new -s $($cand.Session) $($cand.Args)" -AllowFailure
             if ($tryRes.ExitCode -eq 0) {
                 $targetSession = $cand.Session
@@ -107,8 +113,18 @@ if ($reusable) {
             }
 
             Write-Warning "[$ts] $($cand.Label) 申请未成功：$errOut"
-            Write-Host "等待 $RetryIntervalSeconds 秒后继续下一轮尝试（按 Ctrl+C 可随时中断）..." -ForegroundColor DarkGray
-            Start-Sleep -Seconds $RetryIntervalSeconds
+            $waitInfo = Wait-ColabRetryBackoff `
+                -WaveAttempt $waveAttempt `
+                -WaveIndex $waveIndex `
+                -BaseIntervalSeconds $RetryIntervalSeconds `
+                -WaveAttempts $WaveAttempts `
+                -CooldownMinutes $CooldownMinutes `
+                -ErrorOutput $errOut
+            if ($waitInfo.EnteredCooldown) {
+                $waveIndex++
+                $waveAttempt = 0
+                break
+            }
         }
     }
 }

@@ -6,14 +6,20 @@ set -euo pipefail
 
 TELA_DIR="${TELA_DIR:-/content/Tela-H3-Studio}"
 TELA_CFG="${TELA_CFG:-/content/tela-configs/tela-versions.json}"
-if [[ -z "${TELA_ENGINE_TAG:-}" ]] && [[ -f "$TELA_CFG" ]]; then
-  TELA_ENGINE_TAG="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],"r",encoding="utf-8")); print(d.get("tela",{}).get("engine_tag",""))' "$TELA_CFG" 2>/dev/null || true)"
+EXPLICIT_ENGINE_TAG="${TELA_ENGINE_TAG:-}"
+PINNED_ENGINE_TAG=""
+AUTO_BEST_ENGINE="${TELA_AUTO_BEST_ENGINE:-}"
+if [[ -f "$TELA_CFG" ]]; then
+  PINNED_ENGINE_TAG="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],"r",encoding="utf-8")); print(d.get("tela",{}).get("engine_tag",""))' "$TELA_CFG" 2>/dev/null || true)"
+  if [[ -z "$AUTO_BEST_ENGINE" ]]; then
+    AUTO_BEST_ENGINE="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],"r",encoding="utf-8")); v=d.get("tela",{}).get("engine_auto_best_compatible", True); print("true" if v else "false")' "$TELA_CFG" 2>/dev/null || true)"
+  fi
 fi
 if [[ -z "${TELA_CUDA:-}" ]] && [[ -f "$TELA_CFG" ]]; then
   TELA_CUDA="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],"r",encoding="utf-8")); print(d.get("tela",{}).get("cuda_variant",""))' "$TELA_CFG" 2>/dev/null || true)"
 fi
-TELA_ENGINE_TAG="${TELA_ENGINE_TAG:-v0.5.24}"
-EXPECTED_VER="${TELA_ENGINE_TAG#v}"
+PINNED_ENGINE_TAG="${PINNED_ENGINE_TAG:-v0.5.25}"
+AUTO_BEST_ENGINE="${AUTO_BEST_ENGINE:-true}"
 STUDIO_REPO="${STUDIO_REPO:-https://github.com/panxxpan/Tela-H3-Studio.git}"
 STUDIO_BRANCH="${STUDIO_BRANCH:-main}"
 AI_STUDIO="${AI_STUDIO:-/content/drive/MyDrive/AI-Studio}"
@@ -38,86 +44,169 @@ else
   git -C "${TELA_DIR}" pull --ff-only origin "${STUDIO_BRANCH}" || true
 fi
 
-# Install/upgrade tela native C++/CUDA binary release into ${TELA_DIR}/bin & ${TELA_DIR}/lib
-NEED_ENGINE=0
-if [[ ! -x "${TELA_DIR}/bin/tela" ]] || ! "${TELA_DIR}/bin/tela" --version 2>/dev/null | grep -q "${EXPECTED_VER}"; then
-  NEED_ENGINE=1
-elif [[ ! -f "${TELA_DIR}/bin/libtela_w4a4-linux-x86_64.so" ]] && [[ ! -f "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so" ]]; then
-  NEED_ENGINE=1
+# Resolve target tela engine tag: prefer Studio's BEST_TELA_VERSION when auto-tracking is enabled,
+# with fallback to pinned engine_tag in tela-versions.json.
+CANDIDATE_TAGS=()
+if [[ -n "$EXPLICIT_ENGINE_TAG" ]]; then
+  echo "[INFO] Using explicitly requested tela engine tag: ${EXPLICIT_ENGINE_TAG}"
+  CANDIDATE_TAGS+=("$EXPLICIT_ENGINE_TAG")
+elif [[ "${AUTO_BEST_ENGINE,,}" == "true" ]]; then
+  BEST_ENGINE_VER="$(python3 - "${TELA_DIR}/studio/app.py" << 'PYEOF' 2>/dev/null || true
+import re, sys
+from pathlib import Path
+
+app_py = Path(sys.argv[1])
+if app_py.is_file():
+    text = app_py.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r'^BEST_TELA_VERSION\s*=\s*["\']v?(\d+\.\d+\.\d+)["\']', text, re.MULTILINE)
+    if m:
+        print(m.group(1))
+PYEOF
+)"
+  if [[ -n "$BEST_ENGINE_VER" ]]; then
+    BEST_ENGINE_TAG="v${BEST_ENGINE_VER#v}"
+    echo "[INFO] Detected Tela Studio BEST_TELA_VERSION=${BEST_ENGINE_TAG} (fallback=${PINNED_ENGINE_TAG})"
+    CANDIDATE_TAGS+=("$BEST_ENGINE_TAG")
+    if [[ "$BEST_ENGINE_TAG" != "$PINNED_ENGINE_TAG" ]]; then
+      CANDIDATE_TAGS+=("$PINNED_ENGINE_TAG")
+    fi
+  else
+    echo "[WARN] Could not parse BEST_TELA_VERSION from ${TELA_DIR}/studio/app.py; using fallback ${PINNED_ENGINE_TAG}" >&2
+    CANDIDATE_TAGS+=("$PINNED_ENGINE_TAG")
+  fi
+else
+  echo "[INFO] Engine auto best-compatible disabled; using pinned tag: ${PINNED_ENGINE_TAG}"
+  CANDIDATE_TAGS+=("$PINNED_ENGINE_TAG")
 fi
 
-if [[ "$NEED_ENGINE" == "1" ]]; then
-  CUDA_VARIANT=""
+resolve_cuda_variant() {
   case "${TELA_CUDA:-auto}" in
     cu134|cu128)
-      CUDA_VARIANT="$TELA_CUDA"
+      echo "$TELA_CUDA"
       ;;
     auto|"")
       if command -v nvidia-smi >/dev/null 2>&1; then
-        DRIVER_CUDA="$(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version:[[:space:]]*\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1 || true)"
-        DRIVER_MAJOR="${DRIVER_CUDA%%.*}"
-        if [[ -n "$DRIVER_MAJOR" ]] && [[ "$DRIVER_MAJOR" -ge 13 ]]; then
-          CUDA_VARIANT="cu134"
+        local driver_cuda driver_major
+        driver_cuda="$(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version:[[:space:]]*\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1 || true)"
+        driver_major="${driver_cuda%%.*}"
+        if [[ -n "$driver_major" ]] && [[ "$driver_major" -ge 13 ]]; then
+          echo "cu134"
         else
-          CUDA_VARIANT="cu128"
+          echo "cu128"
         fi
       else
-        CUDA_VARIANT="cu128"
+        echo "cu128"
       fi
       ;;
     *)
       echo "[WARN] Unknown TELA_CUDA='${TELA_CUDA}', falling back to cu128" >&2
-      CUDA_VARIANT="cu128"
+      echo "cu128"
       ;;
   esac
+}
 
-  TMP_TELA="/tmp/tela-release-${TELA_ENGINE_TAG}"
-  rm -rf "$TMP_TELA"
-  mkdir -p "$TMP_TELA"
-  SHA_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/SHA256SUMS.txt"
-  curl -fsSL "$SHA_URL" -o "${TMP_TELA}/SHA256SUMS.txt"
+install_engine_tag() {
+  local tag="$1"
+  local expected_ver="${tag#v}"
+  local need_engine=0
 
-  ASSET="tela-linux-x86_64-${CUDA_VARIANT}.tar.gz"
-  SO_ASSET="libtela_w4a4-linux-x86_64-${CUDA_VARIANT}.so"
-  if ! awk -v f="$ASSET" '$2 == f {found=1} END {exit !found}' "${TMP_TELA}/SHA256SUMS.txt"; then
-    ASSET="tela-linux-x86_64.tar.gz"
-    SO_ASSET="libtela_w4a4-linux-x86_64.so"
-  fi
-  if ! awk -v f="$SO_ASSET" '$2 == f {found=1} END {exit !found}' "${TMP_TELA}/SHA256SUMS.txt"; then
-    SO_ASSET="libtela_w4a4-linux-x86_64.so"
+  if [[ ! -x "${TELA_DIR}/bin/tela" ]] || ! "${TELA_DIR}/bin/tela" --version 2>/dev/null | grep -q "${expected_ver}"; then
+    need_engine=1
+  elif [[ ! -f "${TELA_DIR}/bin/libtela_w4a4-linux-x86_64.so" ]] && [[ ! -f "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so" ]]; then
+    need_engine=1
   fi
 
-  echo "[INFO] Downloading tela ${TELA_ENGINE_TAG} (${ASSET})..."
-  TAR_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/${ASSET}"
-  curl -fsSL "$TAR_URL" -o "${TMP_TELA}/${ASSET}"
-  (cd "$TMP_TELA" && awk -v f="$ASSET" '$2 == f {print $1 "  " $2}' SHA256SUMS.txt | sha256sum -c -)
+  if [[ "$need_engine" != "1" ]]; then
+    echo "[INFO] tela ${tag} already installed."
+    return 0
+  fi
+
+  local cuda_variant tmp_tela sha_url asset so_asset tar_url so_installed expected_so_sha so_url
+  cuda_variant="$(resolve_cuda_variant)"
+  tmp_tela="/tmp/tela-release-${tag}"
+  rm -rf "$tmp_tela"
+  mkdir -p "$tmp_tela"
+
+  sha_url="https://github.com/sfumato-ai/tela/releases/download/${tag}/SHA256SUMS.txt"
+  if ! curl -fsSL "$sha_url" -o "${tmp_tela}/SHA256SUMS.txt"; then
+    rm -rf "$tmp_tela"
+    return 1
+  fi
+
+  asset="tela-linux-x86_64-${cuda_variant}.tar.gz"
+  so_asset="libtela_w4a4-linux-x86_64-${cuda_variant}.so"
+  if ! awk -v f="$asset" '$2 == f {found=1} END {exit !found}' "${tmp_tela}/SHA256SUMS.txt"; then
+    asset="tela-linux-x86_64.tar.gz"
+    so_asset="libtela_w4a4-linux-x86_64.so"
+  fi
+  if ! awk -v f="$so_asset" '$2 == f {found=1} END {exit !found}' "${tmp_tela}/SHA256SUMS.txt"; then
+    so_asset="libtela_w4a4-linux-x86_64.so"
+  fi
+
+  echo "[INFO] Downloading tela ${tag} (${asset})..."
+  tar_url="https://github.com/sfumato-ai/tela/releases/download/${tag}/${asset}"
+  if ! curl -fsSL "$tar_url" -o "${tmp_tela}/${asset}"; then
+    rm -rf "$tmp_tela"
+    return 1
+  fi
+  if ! (cd "$tmp_tela" && awk -v f="$asset" '$2 == f {print $1 "  " $2}' SHA256SUMS.txt | sha256sum -c -); then
+    rm -rf "$tmp_tela"
+    return 1
+  fi
 
   # Remove any stale old-ABI libtela_w4a4 before extracting new engine
   rm -f "${TELA_DIR}/bin"/libtela_w4a4-linux-x86_64*.so "${TELA_DIR}/lib"/libtela_w4a4-linux-x86_64*.so
-  tar -xzf "${TMP_TELA}/${ASSET}" -C "${TELA_DIR}"
+  if ! tar -xzf "${tmp_tela}/${asset}" -C "${TELA_DIR}"; then
+    rm -rf "$tmp_tela"
+    return 1
+  fi
 
-  SO_INSTALLED=0
-  EXPECTED_SO_SHA=$(awk -v f="$SO_ASSET" '$2 == f {print $1; exit}' "${TMP_TELA}/SHA256SUMS.txt" 2>/dev/null || true)
+  so_installed=0
+  expected_so_sha="$(awk -v f="$so_asset" '$2 == f {print $1; exit}' "${tmp_tela}/SHA256SUMS.txt" 2>/dev/null || true)"
   for candidate in "${TELA_DIR}/bin/libtela_w4a4-linux-x86_64.so" "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so"; do
     if [[ -f "$candidate" ]]; then
-      if [[ -z "$EXPECTED_SO_SHA" ]] || [[ "$(sha256sum "$candidate" | awk '{print $1}')" == "$EXPECTED_SO_SHA" ]]; then
-        SO_INSTALLED=1
+      if [[ -z "$expected_so_sha" ]] || [[ "$(sha256sum "$candidate" | awk '{print $1}')" == "$expected_so_sha" ]]; then
+        so_installed=1
         break
       fi
     fi
   done
-  if [[ "$SO_INSTALLED" != "1" ]]; then
-    echo "[INFO] Downloading & verifying ${SO_ASSET} (${TELA_ENGINE_TAG})..."
-    SO_URL="https://github.com/sfumato-ai/tela/releases/download/${TELA_ENGINE_TAG}/${SO_ASSET}"
-    curl -fsSL "$SO_URL" -o "${TMP_TELA}/${SO_ASSET}"
-    if [[ -n "$EXPECTED_SO_SHA" ]]; then
-      (cd "$TMP_TELA" && awk -v f="$SO_ASSET" '$2 == f {print $1 "  " $2}' SHA256SUMS.txt | sha256sum -c -)
+  if [[ "$so_installed" != "1" ]]; then
+    echo "[INFO] Downloading & verifying ${so_asset} (${tag})..."
+    so_url="https://github.com/sfumato-ai/tela/releases/download/${tag}/${so_asset}"
+    if ! curl -fsSL "$so_url" -o "${tmp_tela}/${so_asset}"; then
+      rm -rf "$tmp_tela"
+      return 1
+    fi
+    if [[ -n "$expected_so_sha" ]]; then
+      if ! (cd "$tmp_tela" && awk -v f="$so_asset" '$2 == f {print $1 "  " $2}' SHA256SUMS.txt | sha256sum -c -); then
+        rm -rf "$tmp_tela"
+        return 1
+      fi
     fi
     mkdir -p "${TELA_DIR}/lib"
-    mv -f "${TMP_TELA}/${SO_ASSET}" "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so"
+    mv -f "${tmp_tela}/${so_asset}" "${TELA_DIR}/lib/libtela_w4a4-linux-x86_64.so"
   fi
-  rm -rf "$TMP_TELA"
+  rm -rf "$tmp_tela"
+  return 0
+}
+
+# Install/upgrade tela native C++/CUDA binary release into ${TELA_DIR}/bin & ${TELA_DIR}/lib
+TELA_ENGINE_TAG=""
+for cand_tag in "${CANDIDATE_TAGS[@]}"; do
+  if install_engine_tag "$cand_tag"; then
+    TELA_ENGINE_TAG="$cand_tag"
+    break
+  fi
+  echo "[WARN] Failed installing tela ${cand_tag}; trying fallback if available..." >&2
+done
+
+if [[ -z "$TELA_ENGINE_TAG" ]]; then
+  echo "[ERROR] Failed to install any candidate tela engine tag: ${CANDIDATE_TAGS[*]}" >&2
+  exit 1
 fi
+export TELA_ENGINE_TAG
+EXPECTED_VER="${TELA_ENGINE_TAG#v}"
 
 chmod +x "${TELA_DIR}/bin/tela"
 ln -sf "${TELA_DIR}/bin/tela" /usr/local/bin/tela

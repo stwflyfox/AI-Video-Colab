@@ -164,3 +164,78 @@ $script:ColabBin ssh -s $Session -- "mkdir -p /content/ai-video-scripts /content
 "@
     Invoke-WslBash $cmd | Out-Null
 }
+
+function Wait-ColabRetryBackoff {
+    param(
+        [Parameter(Mandatory)][int]$WaveAttempt,
+        [Parameter(Mandatory)][int]$WaveIndex,
+        [int]$BaseIntervalSeconds = 10,
+        [int]$MaxIntervalSeconds = 60,
+        [int]$WaveAttempts = 15,
+        [int]$CooldownMinutes = 12,
+        [string]$ErrorOutput = "",
+        [switch]$DryRun
+    )
+
+    $base = [Math]::Max(1, $BaseIntervalSeconds)
+    $maxWait = [Math]::Max($base, $MaxIntervalSeconds)
+    $isRateLimited = $ErrorOutput -match '(?i)HTTP\s*429|429\s+Too\s+Many\s+Requests|RESOURCE_EXHAUSTED|usage\s+limits|cannot\s+currently\s+connect\s+to\s+a\s+GPU|rate\s*limit'
+    $hitWaveLimit = ($WaveAttempts -gt 0 -and $WaveAttempt -ge $WaveAttempts)
+
+    if (($isRateLimited -or $hitWaveLimit) -and $CooldownMinutes -gt 0) {
+        $jitterSec = Get-Random -Minimum 0 -Maximum 121
+        $cooldownSec = ($CooldownMinutes * 60) + $jitterSec
+        $mins = [int][Math]::Floor($cooldownSec / 60)
+        $secs = $cooldownSec % 60
+        $resumeAt = (Get-Date).AddSeconds($cooldownSec).ToString("HH:mm:ss")
+        $reasonText = if ($isRateLimited) {
+            "检测到 Colab 限流/配额提示，立即提前进入静默冷却"
+        } else {
+            "第 $WaveIndex 波已连续尝试 $WaveAttempt 次未分配到 GPU，为避免触发 Colab 高频限流，进入静默冷却"
+        }
+
+        Write-Host "[冷却中] $reasonText（共 ${mins} 分 ${secs} 秒，预计 $resumeAt 开始第 $($WaveIndex + 1) 波；按 Ctrl+C 可随时中断）..." -ForegroundColor Yellow
+        if (-not $DryRun) {
+            $remaining = $cooldownSec
+            $sinceReport = 0
+            while ($remaining -gt 0) {
+                $slice = [Math]::Min(30, $remaining)
+                Start-Sleep -Seconds $slice
+                $remaining -= $slice
+                $sinceReport += $slice
+                if ($remaining -ge 30 -and $sinceReport -ge 120) {
+                    $rMin = [int][Math]::Floor($remaining / 60)
+                    $rSec = $remaining % 60
+                    Write-Host "[冷却中] 剩余约 ${rMin} 分 ${rSec} 秒（预计 $resumeAt 恢复第 $($WaveIndex + 1) 波抢卡）..." -ForegroundColor Yellow
+                    $sinceReport = 0
+                }
+            }
+        }
+        return [PSCustomObject]@{
+            EnteredCooldown = $true
+            Reason          = if ($isRateLimited) { "rate_limit" } else { "wave_limit" }
+            WaitSeconds     = $cooldownSec
+        }
+    }
+
+    $step = [Math]::Max(0, $WaveAttempt - 1)
+    $rawDelay = [Math]::Min($maxWait, [int][Math]::Round($base * [Math]::Pow(1.5, $step)))
+    $delta = [Math]::Max(1, [int][Math]::Round($rawDelay * 0.25))
+    $minDelay = [Math]::Max(1, $rawDelay - $delta)
+    $maxDelay = $rawDelay + $delta
+    $waitSec = Get-Random -Minimum $minDelay -Maximum ($maxDelay + 1)
+
+    if ($WaveAttempts -gt 0) {
+        Write-Host "等待 $waitSec 秒后继续尝试（第 $WaveIndex 波 $WaveAttempt/$WaveAttempts，按 Ctrl+C 可随时中断）..." -ForegroundColor DarkGray
+    } else {
+        Write-Host "等待 $waitSec 秒后继续下一轮尝试（按 Ctrl+C 可随时中断）..." -ForegroundColor DarkGray
+    }
+    if (-not $DryRun) {
+        Start-Sleep -Seconds $waitSec
+    }
+    return [PSCustomObject]@{
+        EnteredCooldown = $false
+        Reason          = "backoff"
+        WaitSeconds     = $waitSec
+    }
+}

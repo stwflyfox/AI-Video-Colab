@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "verified_date": "2026-12-19",
+  "verified_date": "2026-12-22",
   "colab": {
     "session_name": "tela-l4",
     "gpu": "L4",
@@ -9,8 +9,9 @@
   },
   "tela": {
     "engine_repo": "https://github.com/sfumato-ai/tela.git",
-    "engine_tag": "v0.5.24",
-    "previous_engine_tag": "v0.5.18",
+    "engine_auto_best_compatible": true,
+    "engine_tag": "v0.5.25",
+    "previous_engine_tag": "v0.5.24",
     "cuda_variant": "auto",
     "studio_repo": "https://github.com/panxxpan/Tela-H3-Studio.git",
     "studio_branch": "main",

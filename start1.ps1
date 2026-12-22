@@ -2,6 +2,8 @@
     [int]$Port = 17860,
     [ValidateSet("Auto", "G4", "L4")][string]$Gpu = "Auto",
     [int]$RetryIntervalSeconds = 10,
+    [int]$WaveAttempts = 15,
+    [int]$CooldownMinutes = 12,
     [bool]$ConfirmBilling = $true,
     [bool]$AcceptH3License = $true,
     [switch]$IncludeOptionalModels,
@@ -69,6 +71,8 @@ if (-not $targetSession) {
     $allowedPattern = '\b(' + (($allowedNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b'
 
     $attempt = 0
+    $waveIndex = 1
+    $waveAttempt = 0
     $allocated = $false
     while (-not $allocated) {
         foreach ($cand in $candidates) {
@@ -82,8 +86,10 @@ if (-not $targetSession) {
             }
 
             $attempt++
+            $waveAttempt++
             $ts = Get-Date -Format "HH:mm:ss"
-            Write-Host "[1/5] [$ts] 第 $attempt 次尝试申请 $($cand.Label) ($($cand.Session))..." -ForegroundColor Yellow
+            $waveTag = if ($WaveAttempts -gt 0) { " | 第 $waveIndex 波 $waveAttempt/$WaveAttempts" } else { "" }
+            Write-Host "[1/5] [$ts] 第 $attempt 次尝试申请 $($cand.Label) ($($cand.Session))$waveTag..." -ForegroundColor Yellow
             $tryRes = Invoke-WslBash "$script:ColabBin new -s $($cand.Session) $($cand.Args)" -AllowFailure
             if ($tryRes.ExitCode -eq 0) {
                 $targetSession = $cand.Session
@@ -99,8 +105,18 @@ if (-not $targetSession) {
             }
 
             Write-Warning "[$ts] $($cand.Label) 申请未成功：$errOut"
-            Write-Host "等待 $RetryIntervalSeconds 秒后继续下一轮尝试（按 Ctrl+C 可随时中断）..." -ForegroundColor DarkGray
-            Start-Sleep -Seconds $RetryIntervalSeconds
+            $waitInfo = Wait-ColabRetryBackoff `
+                -WaveAttempt $waveAttempt `
+                -WaveIndex $waveIndex `
+                -BaseIntervalSeconds $RetryIntervalSeconds `
+                -WaveAttempts $WaveAttempts `
+                -CooldownMinutes $CooldownMinutes `
+                -ErrorOutput $errOut
+            if ($waitInfo.EnteredCooldown) {
+                $waveIndex++
+                $waveAttempt = 0
+                break
+            }
         }
     }
 } else {
@@ -195,18 +211,26 @@ Write-Host "[3/5] 同步 Tela 部署脚本并检查远端环境..." -ForegroundC
 Upload-TelaConfigsAndScripts -Session $targetSession
 
 $telaCfgPath = Join-Path $PSScriptRoot "configs\tela-versions.json"
-$expectedTelaTag = "v0.5.24"
+$expectedTelaTag = "v0.5.25"
+$autoBestTelaEngine = $true
 if (Test-Path $telaCfgPath) {
     try {
         $tCfg = Get-Content $telaCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($tCfg.tela.engine_tag) { $expectedTelaTag = [string]$tCfg.tela.engine_tag }
+        if ($tCfg.tela.PSObject.Properties['engine_auto_best_compatible']) {
+            $autoBestTelaEngine = [bool]$tCfg.tela.engine_auto_best_compatible
+        }
     } catch {}
 }
 $expectedTelaVer = $expectedTelaTag.TrimStart('v')
 
 $needInstall = [bool]$ForceDeploy
 if (-not $needInstall) {
-    $envCheckCmd = "test -f /content/Tela-H3-Studio/run_tela.py -a -x /content/Tela-H3-Studio/bin/tela -a -d /content/Tela-H3-Studio/.venv && (/content/Tela-H3-Studio/bin/tela --version 2>/dev/null | grep -q '$expectedTelaVer') && (test -f /content/Tela-H3-Studio/lib/libtela_w4a4-linux-x86_64.so -o -f /content/Tela-H3-Studio/bin/libtela_w4a4-linux-x86_64.so) && echo TELA_READY || echo TELA_NOT_READY"
+    if ($autoBestTelaEngine) {
+        $envCheckCmd = "test -f /content/Tela-H3-Studio/run_tela.py -a -x /content/Tela-H3-Studio/bin/tela -a -d /content/Tela-H3-Studio/.venv && (test -f /content/Tela-H3-Studio/lib/libtela_w4a4-linux-x86_64.so -o -f /content/Tela-H3-Studio/bin/libtela_w4a4-linux-x86_64.so) && echo TELA_READY || echo TELA_NOT_READY"
+    } else {
+        $envCheckCmd = "test -f /content/Tela-H3-Studio/run_tela.py -a -x /content/Tela-H3-Studio/bin/tela -a -d /content/Tela-H3-Studio/.venv && (/content/Tela-H3-Studio/bin/tela --version 2>/dev/null | grep -q '$expectedTelaVer') && (test -f /content/Tela-H3-Studio/lib/libtela_w4a4-linux-x86_64.so -o -f /content/Tela-H3-Studio/bin/libtela_w4a4-linux-x86_64.so) && echo TELA_READY || echo TELA_NOT_READY"
+    }
     $envCheck = Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- '$envCheckCmd'"
     if ($envCheck.Output -notmatch 'TELA_READY') {
         $needInstall = $true
@@ -214,10 +238,16 @@ if (-not $needInstall) {
 }
 
 if ($needInstall) {
-    Write-Host "[3/5] 安装/更新 tela $expectedTelaTag 引擎与 Tela-H3-Studio 中文版..." -ForegroundColor Yellow
-    Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'TELA_ENGINE_TAG=$expectedTelaTag bash /content/tela-scripts/install-tela-studio.sh'" -Stream | Out-Null
+    if ($autoBestTelaEngine) {
+        Write-Host "[3/5] 安装/更新 Tela-H3-Studio 中文版并自动匹配最佳兼容 tela 引擎（保底 $expectedTelaTag）..." -ForegroundColor Yellow
+        Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'bash /content/tela-scripts/install-tela-studio.sh'" -Stream | Out-Null
+    } else {
+        Write-Host "[3/5] 安装/更新 tela $expectedTelaTag 引擎与 Tela-H3-Studio 中文版..." -ForegroundColor Yellow
+        Invoke-WslBash "$script:ColabBin ssh -s $targetSession -- 'TELA_ENGINE_TAG=$expectedTelaTag bash /content/tela-scripts/install-tela-studio.sh'" -Stream | Out-Null
+    }
 } else {
-    Write-Host "[3/5] Tela-H3-Studio ($expectedTelaTag) 已就绪，跳过重复安装。" -ForegroundColor Green
+    $readyLabel = if ($autoBestTelaEngine) { "自动最佳兼容模式" } else { $expectedTelaTag }
+    Write-Host "[3/5] Tela-H3-Studio ($readyLabel) 已就绪，跳过重复安装。" -ForegroundColor Green
 }
 
 if (-not $SkipModels) {
